@@ -1,0 +1,30 @@
+# Uso
+
+`oci` abre el menú: instalar o actualizar, reparar, abrir opencode, estado, diagnóstico,
+ajustes, informe, desinstalar.
+
+## Al agotarse el cupo
+
+1. El vigilante clasifica la línea del log.
+2. Cupo → cierra opencode, rota la IP, valida la ruta.
+3. Prueba en sesión temporal, la borra.
+4. Si responde, reanuda; si no, rota otra vez.
+
+`429` pregunta, salvo en `--auto`.
+
+## Rutas
+
+`WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siempre gastadas), `PROXY`
+(caduca), `NONE` (no rota). Tras 6 proxies quemados pasa solo a WARP.
+
+## Protecciones
+
+`ROTATE_STOP_COUNT` rotaciones en `WATCH_STOP_MIN` minutos paran al vigilante. IP repetida:
+reintenta y se rinde. TLS roto: descarta. `auth.json`: copia y restaura. Caída: 2 reintentos.
+Actualización fallida: rollback.
+
+## Ajustes útiles
+
+`PROBE` (gasta cupo), `TARGET_COUNTRY`, `AUTO_ROTATE`, `ROTATE_STOP_COUNT`, `WATCH`.
+
+Patrones en `~/.config/opencode-infinite/patterns.conf`: `rotate=`, `ask=`, `noop=`, `tls=`.

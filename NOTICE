@@ -1,0 +1,16 @@
+# Aviso de origen
+
+Tres trabajos ajenos, todos MIT.
+
+1. Motor: https://gitlab.com/jekooo/opencode-infinite — jeko, Richard-NDC, S1lent.
+   Reutilizado: clasificación regex, flujo rotación→prueba→reanudación, anti-bucle, guarda de
+   auth.json, nombres de ajustes. Cambiado: pkg sin sudo, sin systemd, WARP por warp-plus.
+
+2. Receta ELF: https://github.com/0xScodyx/opencode-termux — 0xScodyx.
+   Reutilizado: glibc-repo/runner, parche PT_INTERP, verificación sha512, forma del lanzador,
+   shim seccomp. Reimplementado en bash con menús, rollback y pruebas.
+
+3. WARP: https://github.com/bepass-org/warp-plus — bepass-org. Binario externo del release
+   oficial, no embebido.
+
+OpenCode: https://github.com/anomalyco/opencode

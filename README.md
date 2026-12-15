@@ -1,0 +1,43 @@
+# oci — OpenCode Infinite para Termux (nativo)
+
+Puerto del método de [opencode-infinite](https://gitlab.com/jekooo/opencode-infinite) para
+Termux, con opencode v2 nativo: sin proot, sin Debian, sin root.
+
+Al agotarse el cupo gratuito, `oci` cambia la IP de salida, valida la ruta en una sesión
+desechable y reanuda la misma conversación, sin `continue` visible.
+
+## Cómo corre opencode sin proot
+
+1. `glibc-repo` + `glibc-runner` aportan `$PREFIX/glibc` con `ld-linux-aarch64.so.1`.
+2. Se descarga `@opencode/cli-linux-arm64` de npm y se verifica su sha512.
+3. Se reescribe **`PT_INTERP` byte a byte** sobre `.interp` + `.note`, sin mover offsets ni
+   cambiar el tamaño.
+4. El lanzador suelta `LD_PRELOAD` de bionic, apunta `LD_LIBRARY_PATH` a glibc y fija `TMPDIR`.
+
+**No se usa `patchelf`**: el binario es `ET_EXEC` no-PIE y patchelf desplaza la base de imagen
+→ SIGSEGV. Si Android bloquea syscalls, se instala un shim que las vuelve `-ENOSYS`.
+
+## Egress
+
+`AUTO` prueba WARP, luego TOR, luego PROXY. WARP usa `warp-plus`: WireGuard en espacio de
+usuario, sin TUN ni root. Rotar es borrar la identidad y rearrancar.
+
+## Comandos
+
+```
+oci              menu
+oci --install    instala opencode y WARP
+oci --update     actualiza con rollback
+oci --repair     repara parche, shim y lanzador
+oci --auto       instala si falta y abre sesión
+```
+
+## Instalación
+
+```bash
+bash install.sh
+```
+
+## Licencia
+
+MIT. Ver `LICENSE` y `NOTICE`.
