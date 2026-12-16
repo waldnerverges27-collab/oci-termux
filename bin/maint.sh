@@ -84,8 +84,22 @@ backup_restore(){ local file=${1:-latest} tmp a name stamp bdir
   declare -F modes_apply_default >/dev/null 2>&1 && modes_apply_default >/dev/null 2>&1 || true
   say ok "copia restaurada: ${file##*/}"; return 0; }
 
-# Lista de cosas que limpiar: temporales, banderas viejas, informes y copias sobrantes.
-clean_targets(){ local f tdir bdir
+# Cierto si la ruta es el directorio actual o un ancestro suyo: borrarla romperia el cwd.
+_clean_is_cwd_or_parent(){ local rp rc
+  rc=$(pwd -P 2>/dev/null || pwd); rp=$(readlink -f -- "$1" 2>/dev/null) || rp=$1
+  [ -n "$rp" ] || return 1
+  case "$rc" in "$rp"|"$rp"/*) return 0 ;; esac; return 1; }
+# Cierto si la ruta es el arbol de un instalador que sigue vivo (.oci.pid de install.sh).
+_clean_installer_alive(){ local p=""
+  [ -f "$1/.oci.pid" ] || return 1
+  read -r p < "$1/.oci.pid" 2>/dev/null || return 1
+  [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || return 1
+  kill -0 "$p" 2>/dev/null; }
+# Emite el candidato solo si es seguro borrarlo.
+_clean_emit(){ _clean_is_cwd_or_parent "$1" && return 0
+  _clean_installer_alive "$1" && return 0
+  printf '%s\n' "$1"; }
+_clean_candidates(){ local f tdir bdir
   for f in "$STATE_DIR"/*.tmp "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip" \
            "$STATE_DIR/resume.out" "$STATE_DIR/resume.err" \
            "$STATE_DIR/limit.flag" "$STATE_DIR/ask.flag" "$STATE_DIR/ask.last" "$STATE_DIR/watch.stopped"; do
@@ -95,9 +109,13 @@ clean_targets(){ local f tdir bdir
     local alive=0; while read -r p; do [[ $p =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && alive=1; done < "$STATE_DIR/oc.pids"
     [ "$alive" = 0 ] && printf '%s\n' "$STATE_DIR/oc.pids"; fi
   tdir=${TMPDIR:-/tmp}
-  for f in "$tdir/oc.tar.gz" "$tdir"/oci-install.* "$tdir"/oci.*; do [ -e "$f" ] && printf '%s\n' "$f"; done
+  for f in "$tdir/oc.tar.gz" "$tdir"/oci-install.* "$tdir"/oci.* "$tdir"/oci-pkg.*.log; do [ -e "$f" ] && printf '%s\n' "$f"; done
   ls -1t "$STATE_DIR/reports"/support-*.txt 2>/dev/null | tail -n +6
   bdir=$(backup_dir); ls -1t "$bdir"/oci-backup-*.tgz 2>/dev/null | tail -n +$(( $(backup_keep) + 1 )); }
+# Lista de cosas que limpiar: temporales, banderas viejas, informes y copias sobrantes.
+# Nunca incluye el cwd, sus ancestros ni el arbol de un instalador en curso.
+clean_targets(){ local f
+  _clean_candidates | while IFS= read -r f; do [ -n "$f" ] && _clean_emit "$f"; done; }
 clean_cli(){ local f n=0 kb=0 s
   while IFS= read -r f; do [ -n "$f" ] || continue
     s=$(du -sk "$f" 2>/dev/null | awk '{print $1}'); [[ $s =~ ^[0-9]+$ ]] || s=0

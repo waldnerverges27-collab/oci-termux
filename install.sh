@@ -58,6 +58,8 @@ if [ -z "$self_dir" ]; then
   command -v tar >/dev/null 2>&1 || { printf '  fallo: hace falta tar\n' >&2; exit 1; }
   OCI_TMP="${TMPDIR:-/tmp}/oci-install.$$"
   rm -rf "$OCI_TMP"; mkdir -p "$OCI_TMP" || { printf '  fallo: sin espacio en %s\n' "${TMPDIR:-/tmp}" >&2; exit 1; }
+  # marca de instalador en curso: oci --clean no borra este arbol mientras el pid viva
+  printf '%s\n' "$$" > "$OCI_TMP/.oci.pid" 2>/dev/null || true
   fetch_to(){ if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 -m 120 -o "$2" "$1" 2>/dev/null
     else wget -q -T 60 -O "$2" "$1" 2>/dev/null; fi; }
   tgz="$OCI_TMP/src.tgz"

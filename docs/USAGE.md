@@ -103,7 +103,9 @@ no sean copias de oci) y no pisa `auth.json` si ha cambiado desde la copia.
 
 `--clean` solo borra cosas de oci: `*.tmp`, `warp.zip`/`warp.x`, `resume.out/err`, banderas,
 temporales de `TMPDIR`, informes antiguos (conserva 5) y copias fuera de la rotación; nunca
-toca `config.env`, tus agentes propios ni el `auth.json` activo.
+toca `config.env`, tus agentes propios ni el `auth.json` activo. Tampoco borra el directorio
+desde el que se ejecuta (ni sus padres) ni el árbol `oci-install.*` de un instalador que sigue
+en marcha (`install.sh` deja un `.oci.pid` dentro).
 
 `--install` hace una copia antes de actualizar y `--uninstall` también. El menú
 **Mantenimiento** ofrece lo mismo de forma interactiva.
