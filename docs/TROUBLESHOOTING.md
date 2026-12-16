@@ -1,104 +1,93 @@
-# Problemas
+# Problemas y diagnóstico
 
-**SIGSYS / 159** — Android bloquea syscalls. El lanzador instala el shim y reintenta.
-Manual: `oci --fix-seccomp`.
+## Debian y proot-distro
 
-**SIGSEGV / 139** — parche dañado. `oci --repair`. Nunca uses patchelf.
+**`proot-distro` no está instalado** — en Termux ejecuta `pkg install proot proot-distro` y
+luego `oci --install-distro` o `oci --repair`.
 
-**SIGILL / 132** — arquitectura incompatible.
+**Debian no está instalada** — la distro es opcional. Instálala cuando quieras con
+`oci --install-distro`. `OCI_DISTRO=0 bash install.sh` la omite; `OCI_DISTRO=1 bash install.sh`
+acepta instalarla durante la instalación del controlador. Las ejecuciones no interactivas no
+instalan Debian en silencio.
 
-**`interprete no cabe`** — `$PREFIX` demasiado largo; usa Termux normal.
+**Falla la descarga o `apt-get` dentro del guest** — verifica la red y el espacio libre. El
+instalador puede dejar un rootfs parcial para reparar. Reintenta con `oci --repair` o
+`oci --install-distro`. Consulta `oci --distro status`, `oci --doctor` y el registro de Debian
+indicado por el controlador.
 
-**TUI negra** — falta `TMPDIR`; el lanzador lo pone.
+**OpenCode está ausente o no inicia** — `oci --repair` vuelve a preparar el runtime y OpenCode
+dentro de Debian. No instales glibc en Termux, no uses `patchelf` y no intentes parchear
+`PT_INTERP`: el runtime nativo fue retirado.
 
-**`bad ELF magic`** — exportaste `LD_LIBRARY_PATH`; `unset LD_LIBRARY_PATH`. El lanzador y el
-instalador ya lo aíslan: `LD_LIBRARY_PATH` solo se pasa al binario de opencode, nunca a
-utilidades de bionic (`timeout`, `env`, `sh`).
+**El comando de desarrollo no se encuentra** — los comandos se ejecutan en Debian, no en
+Termux. Usa `oci --distro shell` para comprobarlo y `oci --distro tools` para instalar el perfil
+completo de desarrollo. Ejecuta `oci --distro run -- CMD` para un comando concreto.
 
-**"probando arranque - codigo 1"** (corregido en 2.2.1) — `sanity()` pasaba `LD_LIBRARY_PATH` a
-`timeout`; en Termux eso mata `timeout` con `bad ELF magic` antes de ejecutar opencode. Si ves
-este error con una versión vieja: reinstala con el instalador actual y luego `oci --doctor`.
+**El proyecto no es accesible en Debian** — oci monta la carpeta actual del proyecto como
+`/workspace` o la ubica bajo `/root` si ya está en el home compartido. Ejecuta oci desde la
+carpeta deseada y comprueba que Termux pueda leerla. Para almacenamiento Android, habilita
+`termux-setup-storage` y concede permisos desde Android.
 
-**WARP no levanta** — `oci --install-warp`. Un 429 de Cloudflare pide esperar 15 min.
+## WARP, Tor y proxies
 
-**`rotacion fallida: context deadline exceeded` o `connection test failed`** — `warp-plus`
-registra la identidad pero no completa el túnel WireGuard: la red (Wi-Fi público, operador con
-CGNAT o firewall) está bloqueando UDP, o los endpoints de WARP no responden. `oci` lo avisa al
-final de la ronda; cambia de red o usa `oci --preset TOR`/`NONE`. No es un fallo de la
-instalación.
+**WARP no está disponible** — ejecuta `oci --install-warp`. El instalador guest intenta el
+cliente compatible y motores alternativos. Si WARP no queda instalado, Tor y proxies siguen
+siendo opciones. El registro guest contiene los detalles de apt o descarga.
 
-**`rotacion fallida: tor se cerro` / `tor sin bootstrap en Ns`** — Tor no pudo abrir circuito
-en esta red (puertos 9001/443/9030 bloqueados o sin salida). `oci` corta la ronda de TOR al
-primer intento y pasa a la siguiente ruta (`PROXY`). Si el motivo tiene detalle, sale de
-`tor.log`.
+**WARP no completa el túnel o la red bloquea UDP** — usa `oci --install-usque` y configura
+`WARP_MODE=usque` o deja `auto` para probar los motores disponibles. `usque` con
+`USQUE_MODE=http-proxy` (predeterminado) y `USQUE_HTTP2=1` usa HTTP/2 sobre TCP 443, que puede
+funcionar cuando UDP está filtrado. El modo `l4-http-proxy` usa HTTP/3/QUIC y no aplica ese
+ajuste.
 
-**`PROXY sin salida en esta red` / `ningun proxy respondio`** — la lista pública
-(`PROXY_LIST_URL`) no tiene proxies vivos desde tu red. El sondeo de ruta se limita a ~30 s y
-no repite ronda; tras eso `oci` avisa y usa conexión directa (`NONE`) si está en la lista de
-`AUTO`. Pon una lista propia en `PROXY_LIST_URL` o usa `--preset NONE`.
+**Tor no completa el bootstrap** — comprueba conectividad y espera el inicio del circuito. Tor
+y Privoxy se ejecutan dentro de Debian. `oci --distro status` muestra si están instalados.
 
-**«rotacion fallida: …»** — desde 2.4.2 la línea dice el motivo real (último `ERROR` de
-`warp.log` o el paso que faltó: puente privoxy, `warp=on` en el trace, gateway). Si el motivo
-es un `429` de Cloudflare al registrar la identidad nueva, la ronda se corta al primer intento
-en vez de reintentar en vano: espera ~15 min (o `oci --new-ip` más tarde). Si no hay motivo,
-mira `~/.config/opencode-infinite/warp.log` y `oci --doctor`.
+**La ruta PROXY no encuentra salida** — la lista (`PROXY_LIST_URL`) se obtiene y se prueba
+desde Debian. Prueba una lista accesible desde el guest o configura `OC_EGRESS_DEFAULT=NONE`
+para usar conexión directa. Aunque la salida sea directa, OpenCode sigue ejecutándose en el
+guest.
 
-**Misma IP** — sube `ROTATE_COOLDOWN`.
+**Un proxy local no responde desde Termux** — los puertos SOCKS/HTTP de WARP y Tor pertenecen
+al entorno guest. El controlador pasa la URL a OpenCode dentro de ese mismo entorno; no es un
+servicio que deba exponerse a otras aplicaciones Android.
 
-**Se cierra tras N rotaciones** — puerta anti-bucle; `oci --new-ip` o sube el tope.
+## Datos, enlaces y permisos
 
-**Sin espacio** — pico ~280 MB; `pkg clean`, `--skip-checksum`.
+**No se ve la configuración de OpenCode** — el guest usa `--shared-home`; el home de Termux se
+monta en `/root`. Comprueba `XDG_CONFIG_HOME` y `OPENCODE_CONFIG_DIR` en Termux. Variables de
+proveedor y proxy se pasan a las sesiones Debian mediante una lista allowlist.
 
-**No veo los modos en opencode** — comprueba `oci --modes list` y
-`opencode debug agents`. Los archivos van a `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/agents/`;
-si cambiaste `XDG_CONFIG_HOME` o `OPENCODE_CONFIG_DIR`, la TUI y `oci` tienen que ver el mismo
-directorio. `oci --modes install all` los recrea.
+**`oci --doctor` informa de enlaces ausentes** — ejecuta `oci --repair`. OCI registra sus
+symlinks guest y repara solo los que aún apuntan al destino administrado. Si un enlace fue
+modificado o ya pertenecía al usuario, se conserva y se avisa en lugar de sobrescribirlo.
 
-**El modo no es el agente por defecto al abrir** — el modo por defecto se guarda como
-`OPENCODE_CONFIG_CONTENT={"default_agent":"<id>"}` en el servicio de opencode. Si ya tenías
-esa variable con otro valor, `oci` no la toca: elige el agente con Shift+Tab dentro de la TUI.
+**Poco espacio** — el rootfs Debian, Node.js y OpenCode necesitan más almacenamiento que el
+CLI de Termux. Libera espacio desde Android/Termux y vuelve a ejecutar `oci --repair`. No
+borres `$PREFIX/var/lib/proot-distro` a mano si quieres conservar el contenedor.
 
-**Un modo no cambia de comportamiento** — cierra y abre la sesión o `opencode reload`; opencode
-recarga agentes en caliente, pero una sesión ya abierta mantiene el agente con el que empezó.
+**La desinstalación no elimina Debian** — es el comportamiento intencional. `oci --uninstall`
+conserva el contenedor y los datos; `oci --distro remove` elimina el rootfs completo y pide
+confirmación. No uses `remove` si guardas proyectos o paquetes solo dentro de Debian.
 
-**Perdí la config o los tokens** — `oci --restore` (pide confirmación) recupera la última
-copia de `config.env`, `patterns.conf`, los modos de oci y la sesión `auth.json`. Las copias
-se crean solas antes de cada `--install`/`--uninstall`; `oci --backup` las crea a mano.
+**`oci --uninstall` se cancela sin terminal** — añade `--yes` únicamente cuando confirmas
+explícitamente la operación. El mismo criterio se aplica a `bash uninstall.sh --yes`.
 
-**Poco espacio** — `oci --clean` libera temporales, informes viejos y copias sobrantes sin
-tocar tu configuración ni tus agentes propios. Ver qué haría: `oci --clean --dry-run`.
-Si queda un `oci-install.*` en `$TMPDIR` es de una instalación interrumpida: `--clean` lo borra
-salvo que sea el directorio actual o que su instalador siga vivo.
+## Sesiones y rutas
 
-**`opencode-warp`, `opencode-tor`, `opencode-proxy`** — accesos directos creados en
-`$PREFIX/bin` al abrir sesión (2.5.0). Abren opencode en la carpeta actual con esa ruta fija;
-si la ruta no levanta, dicen el motivo y salen con código 1.
+**Se agota un cupo o hay errores de límite** — revisa `OC_EGRESS_DEFAULT`, `AUTO_ROTATE`,
+`ROTATE_TRIES_MAX` y `ROTATE_STOP_COUNT` en Ajustes. El vigilante puede cerrar OpenCode,
+validar otra ruta y reanudar la sesión. `NONE` evita la rotación y usa la conexión directa.
 
-**`opencode ya abierto en otra ventana`** — otra ventana de `oci` tiene una sesión viva (candado
-`session.lock`). Por defecto `OPEN` abre igual; `OC_OTHER_WINDOW=CLOSE` cierra la otra primero;
-`ASK` pregunta. Si el proceso del candado ya murió, no bloquea.
+**La sesión se detiene tras varias rotaciones** — la puerta anti-bucle limita las rotaciones
+por ventana de tiempo. Espera o ajusta `ROTATE_STOP_COUNT` y `WATCH_STOP_MIN`.
 
-**WARP no arranca en el móvil** — el script Linux usa `warp-cli`/`warp-svc` con `systemctl` y
-`sudo`; en Termux eso no existe. Aquí WARP es `warp-plus` sin root (`oci --install-warp`). Si
-`warp-plus` tampoco levanta, casi siempre es UDP bloqueado por la red: `oci` lo avisa al final de
-la ronda y conviene probar `oci --preset TOR`, otra Wi-Fi/datos, o `WARP_EXTRA="--scan"`.
-`--cfon --country US` mete Psiphon detrás de WARP pero usa más tiempo y datos.
+**OpenCode ya está abierto en otra ventana** — `OC_OTHER_WINDOW` controla si oci abre otra
+sesión, cierra la anterior o pregunta. El candado está en `~/.config/opencode-infinite`.
 
-**WARP no completa el túnel (UDP bloqueado)** — 2.6.0 añade un segundo motor de WARP que va
-por TCP: `oci --install-usque` y `WARP_MODE=usque` (o deja `auto`, que prueba `warp-plus` y
-luego `usque`). `USQUE_HTTP2=1` usa HTTP/2 sobre TCP 443; `USQUE_HTTP2=0` usa QUIC/UDP. Su
-identidad MASQUE vive en `~/.config/opencode-infinite/usque.json`; rotar la borra y registra
-otra. En redes que bloquean UDP, `usque` por HTTP/2 es la ruta WARP más probable que funcione;
-si tampoco, `oci --preset TOR` o `PROXY`.
+## Preservación de datos
 
-**`Descarga fallida: usque (curl: (22) ... 404)`** — corregido en 2.6.1: los releases de usque
-llevan la versión en el nombre (`usque_5.0.0_android_arm64.zip`), no `usque_android_arm64.zip`.
-Ahora `oci --install-usque` (y `--install-warp`) leen el nombre exacto de la API de GitHub y
-prueban después la versión fijada (`USQUE_PIN`/`WARP_PIN`) y la URL corta. Si todo falla, el
-aviso dice el motivo y la URL probada; también puedes pasar `USQUE_URL=...` con un espejo.
-
-**`oci.sh: line N: pfx: unbound variable`** (corregido en 2.6.2) — en bash 5.3 (el de Termux)
-`local a="x" b="$a"` evalúa `$a` antes de asignarlo y `set -u` aborta. Se separaron las
-asignaciones en `install_warp`/`install_usque`; esa era la causa de que `[4/6]` fallara tras
-"Instalando usque (WARP MASQUE)...". Si lo ves con una versión vieja: actualiza con el
-instalador o `oci --install-dev`.
+`oci --uninstall` y `bash uninstall.sh` conservan `config.env`, patrones, logs, informes,
+credenciales, copias de seguridad, agentes no generados por oci, el home y el rootfs Debian.
+Los symlinks ajenos o modificados no se eliminan. `oci --distro remove` es la única operación
+documentada para borrar intencionalmente el contenedor completo.

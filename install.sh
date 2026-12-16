@@ -8,7 +8,8 @@
 #   OCI_REF=main             rama, etiqueta o commit (solo arranque remoto)
 #   OCI_REPO=owner/repo      repositorio alternativo
 #   OCI_TARGET=x.y.z         version concreta de opencode
-#   OCI_FORCE=1              reinstala opencode aunque ya exista
+#   OCI_FORCE=1              fuerza la actualización de OpenCode en Debian
+#   OCI_DISTRO=1|0           instala Debian o la omite (sin valor, pregunta)
 #   OCI_ALLOW_NONTERMUX=1    permite probar fuera de Termux
 #   OCUI_COLOR=auto|on|off   color (auto: solo en terminal)
 #   OCI_ASCII=1              sin unicode
@@ -25,13 +26,15 @@ Instalador automatico de oci para Termux.
   bash install.sh
   curl -fsSL https://raw.githubusercontent.com/waldnerverges27-collab/oci-termux/main/install.sh | bash
 
-Pasos: entorno, paquetes, archivos, opencode + WARP, docs y autoprueba.
+Pasos: entorno, dependencias Termux, archivos, Debian opcional, docs y autoprueba.
 
 Variables:
   OCI_REF=main            rama, etiqueta o commit (arranque remoto)
   OCI_REPO=owner/repo     repositorio alternativo
   OCI_TARGET=x.y.z        version concreta de opencode
-  OCI_FORCE=1             reinstala opencode aunque ya exista
+  OCI_FORCE=1             fuerza la actualización de OpenCode en Debian
+  OCI_DISTRO=1             instala Debian/proot-distro sin preguntar
+  OCI_DISTRO=0             omite Debian y la instala luego con oci --install-distro
   OCI_ALLOW_NONTERMUX=1   permite probar fuera de Termux
   OCUI_COLOR=auto|on|off  color en terminal
   OCI_ASCII=1             sin unicode
@@ -42,6 +45,8 @@ Ejemplos:
   curl -fsSL .../install.sh | OCI_REF=main bash
 EOF
   exit 0 ;; esac
+
+case "${OCI_DISTRO:-}" in ''|0|1) ;; *) printf 'OCI_DISTRO debe ser 0 o 1 (valor recibido: %s)\n' "$OCI_DISTRO" >&2; exit 2;; esac
 
 # ---------- arranque: si no hay arbol junto al script, bajar la fuente ----------
 self_dir=""
@@ -77,9 +82,9 @@ if [ -z "$self_dir" ]; then
   if [ -z "$self_dir" ] || [ ! -f "$self_dir/bin/oci.sh" ]; then
     rm -rf "$OCI_TMP"; printf '  fallo: la descarga no contiene el instalador\n' >&2; exit 1
   fi
-  if [ ! -f "$self_dir/bin/ui.sh" ] || [ ! -f "$self_dir/bin/modes.sh" ] || [ ! -f "$self_dir/bin/maint.sh" ]; then
+  if [ ! -f "$self_dir/bin/ui.sh" ] || [ ! -f "$self_dir/bin/modes.sh" ] || [ ! -f "$self_dir/bin/maint.sh" ] || [ ! -f "$self_dir/bin/distro.sh" ] || [ ! -f "$self_dir/bin/distro-guest.sh" ]; then
     rm -rf "$OCI_TMP"
-    printf '  fallo: "%s" (%s) es anterior a esta version del instalador (falta bin/ui.sh, bin/modes.sh o bin/maint.sh).\n  usa OCI_REF con una rama o etiqueta reciente.\n' "$OCI_REPO" "$OCI_REF" >&2
+    printf '  fallo: "%s" (%s) es anterior o incompleto; se requieren ui.sh, modes.sh, maint.sh, distro.sh y distro-guest.sh.\n  usa OCI_REF con una rama o etiqueta reciente.\n' "$OCI_REPO" "$OCI_REF" >&2
     exit 1
   fi
   printf '  Fuente lista.\n'
@@ -91,6 +96,8 @@ cd "$self_dir" || exit 1
 [ -f ./bin/ui.sh ] || { printf 'falta bin/ui.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
 [ -f ./bin/modes.sh ] || { printf 'falta bin/modes.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
 [ -f ./bin/maint.sh ] || { printf 'falta bin/maint.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
+[ -f ./bin/distro.sh ] || { printf 'falta bin/distro.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
+[ -f ./bin/distro-guest.sh ] || { printf 'falta bin/distro-guest.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
 
 . ./bin/ui.sh
 
@@ -137,7 +144,7 @@ die_step(){ # die_step mensaje
 trap 'cleanup_all' EXIT
 trap 'ui_abort' INT TERM HUP
 
-ui_banner "oci $VERSION_LOCAL - instalador" "automatico para Termux: paquetes, glibc, opencode, WARP, docs y autoprueba"
+ui_banner "oci $VERSION_LOCAL - instalador" "Termux + Debian/proot-distro opcional, OpenCode y herramientas guest"
 
 # ============================ 1. entorno ============================
 ui_step_begin 1 $STEP_TOTAL "Entorno"
@@ -162,20 +169,18 @@ fi
 ARCH=$(uname -m)
 case "$ARCH" in aarch64|arm64|x86_64) ui_ok "arquitectura $ARCH" ;; *) die_step "arquitectura no soportada: $ARCH" ;; esac
 FREE_MB=$(df -Pm "$HOME" 2>/dev/null | awk 'NR==2{print $4}'); case "${FREE_MB:-}" in ''|*[!0-9]*) FREE_MB=999 ;; esac
-if [ "$FREE_MB" -lt 220 ]; then
-  ui_bad "espacio libre: ${FREE_MB} MB (minimo 220 MB; recomendado 300 MB)"
-  die_step "espacio insuficiente (${FREE_MB} MB)"
-elif [ "$FREE_MB" -lt 320 ]; then
-  ui_warn "espacio justo: ${FREE_MB} MB (descarga en streaming, sin verificar sha512)"
-  WARNS+=("poco espacio (${FREE_MB} MB)")
+if [ "$FREE_MB" -lt 320 ]; then
+  ui_warn "espacio libre: ${FREE_MB} MB; Debian/OpenCode pueden necesitar varios cientos de MB"
+  ui_sub "Debian es opcional: puedes omitirla con OCI_DISTRO=0 e instalarla después cuando tengas espacio"
+  WARNS+=("espacio limitado (${FREE_MB} MB); revisar antes de instalar Debian")
 else
   ui_ok "espacio libre: ${FREE_MB} MB"
 fi
 if command -v curl >/dev/null 2>&1; then
-  if curl -fsSL -m 15 -o /dev/null "https://registry.npmjs.org/@opencode%2fcli-linux-arm64/latest" 2>/dev/null || curl -fsSL -m 15 -o /dev/null "https://registry.npmjs.org/@opencode%2fcli-linux-x64/latest" 2>/dev/null; then
+  if curl -fsSL -m 15 -o /dev/null "https://registry.npmjs.org/opencode-ai/latest" 2>/dev/null; then
     ui_ok "red: registry.npmjs.org accesible"
   else
-    ui_warn "no se pudo comprobar registry.npmjs.org; la descarga de opencode puede fallar"
+    ui_warn "no se pudo comprobar registry.npmjs.org; la descarga de OpenCode dentro de Debian puede fallar"
     WARNS+=("sin comprobar conectividad")
   fi
 fi
@@ -194,7 +199,7 @@ if [ "$HAVE_PKG" = 1 ]; then
   fi
   pkg_bin(){ case "$1" in openssl-tool) printf openssl ;; coreutils) printf stat ;; *) printf '%s' "$1" ;; esac; }
   missing=""
-  for p in curl tor tar coreutils gzip openssl-tool unzip; do
+  for p in curl proot proot-distro tar coreutils gzip; do
     b=$(pkg_bin "$p"); command -v "$b" >/dev/null 2>&1 || missing="$missing $p"
   done
   if [ -n "$missing" ]; then
@@ -209,18 +214,8 @@ if [ "$HAVE_PKG" = 1 ]; then
   else
     ui_sub "todos los paquetes base ya estaban presentes"
   fi
-  if ! command -v privoxy >/dev/null 2>&1; then
-    ui_spin_start "activando tur-repo e instalando privoxy"
-    if pkg install -y tur-repo >>"$PKGF_LOG" 2>&1 && pkg install -y privoxy >>"$PKGF_LOG" 2>&1 && command -v privoxy >/dev/null 2>&1; then
-      ui_spin_done
-    else
-      ui_spin_fail "privoxy no disponible"
-      ui_warn "privoxy falta: Tor y el puente HTTP de WARP no funcionaran"
-      WARNS+=("privoxy ausente")
-    fi
-  fi
   if [ ! -d "$HOME/storage" ]; then termux-setup-storage </dev/null >/dev/null 2>&1 || true; sleep 1; fi
-  for p in curl tor tar coreutils gzip openssl-tool unzip privoxy; do
+  for p in curl proot proot-distro tar coreutils gzip; do
     b=$(pkg_bin "$p"); label=$p; [ "$b" != "$p" ] && label="$p ($b)"
     command -v "$b" >/dev/null 2>&1 && ui_ok "$label" || ui_warn "$label ausente"
   done
@@ -245,9 +240,10 @@ putf(){ local mode=$1 src=$2 dst=$3
   if command -v install >/dev/null 2>&1; then install -m "$mode" "$src" "$dst"
   else cp -f "$src" "$dst" && chmod "$mode" "$dst"; fi; }
 putf 755 bin/oci.sh "$STATE_DIR/oci.sh" || die_step "no se pudo copiar oci.sh"
-ui_ok "motor: $STATE_DIR/oci.sh"
-putf 644 bin/ocb.sh "$HOME/.opencode/ocb.sh" || die_step "no se pudo copiar ocb.sh"
-ui_ok "constructor: $HOME/.opencode/ocb.sh"
+ui_ok "controlador: $STATE_DIR/oci.sh"
+putf 644 bin/distro.sh "$STATE_DIR/distro.sh" || die_step "no se pudo copiar distro.sh"
+putf 644 bin/distro-guest.sh "$STATE_DIR/distro-guest.sh" || die_step "no se pudo copiar distro-guest.sh"
+ui_ok "runtime Debian/proot: $STATE_DIR/distro-guest.sh"
 putf 644 bin/ui.sh "$HOME/.opencode/ui.sh" || die_step "no se pudo copiar ui.sh"
 putf 644 bin/ui.sh "$HOME/.local/share/oci/ui.sh" || true
 ui_ok "interfaz: $HOME/.opencode/ui.sh"
@@ -257,8 +253,15 @@ ui_ok "modos de trabajo: $STATE_DIR/modes.sh"
 putf 644 bin/maint.sh "$STATE_DIR/maint.sh" || die_step "no se pudo copiar maint.sh"
 putf 644 bin/maint.sh "$HOME/.opencode/maint.sh" || true
 ui_ok "mantenimiento: $STATE_DIR/maint.sh"
-printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$STATE_DIR/oci.sh" > "$BIN_DIR/oci" || die_step "no se pudo escribir el lanzador"
-chmod 755 "$BIN_DIR/oci"
+OCI_LAUNCHER_EXPECTED=$(printf '#!/usr/bin/env bash\nexec bash "%s" "$@"' "$STATE_DIR/oci.sh")
+if [ -L "$BIN_DIR/oci" ]; then
+  die_step "se conserva el symlink ajeno o modificado: $BIN_DIR/oci"
+fi
+if [ -e "$BIN_DIR/oci" ] && [ "$(cat "$BIN_DIR/oci" 2>/dev/null || true)" != "$OCI_LAUNCHER_EXPECTED" ]; then
+  die_step "no se sobrescribe el archivo ajeno o modificado: $BIN_DIR/oci"
+fi
+OCI_LAUNCHER_TMP="$BIN_DIR/oci.tmp.$$"
+printf '%s\n' "$OCI_LAUNCHER_EXPECTED" > "$OCI_LAUNCHER_TMP" && chmod 755 "$OCI_LAUNCHER_TMP" && mv -f "$OCI_LAUNCHER_TMP" "$BIN_DIR/oci" || die_step "no se pudo escribir el lanzador"
 ui_ok "comando: $BIN_DIR/oci"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ui_ok "PATH incluye $BIN_DIR" ;;
@@ -266,35 +269,46 @@ case ":$PATH:" in
 esac
 ui_step_end
 
-# ============================ 4. opencode + WARP ============================
-ui_step_begin 4 $STEP_TOTAL "opencode y WARP"
-ui_sub "la descarga de opencode ronda los 130 MB; se muestra una barra de progreso"
-OC_ARGS=(--install)
-[ "${OCI_FORCE:-0}" = 1 ] && OC_ARGS+=(--force)
-[ -n "${OCI_TARGET:-}" ] && OC_ARGS+=(--target "$OCI_TARGET")
-OCUI_COLOR="$OCI_COLOR_KEEP" PREFIX="${PREFIX:-}" bash "$STATE_DIR/oci.sh" "${OC_ARGS[@]}"
-OC_RC=$?
-ui_kill_bg
-if [ "$OC_RC" = 0 ] && [ -x "$HOME/.opencode/libexec/opencode" ]; then
-  ui_ok "opencode $(cat "$HOME/.opencode/version" 2>/dev/null || echo '?') en $HOME/.opencode/libexec/opencode"
-  ui_ok "lanzador de opencode en $BIN_DIR/opencode"
-  if command -v warp-plus >/dev/null 2>&1 || [ -x "$BIN_DIR/warp-plus" ]; then
-    ui_ok "warp-plus instalado"
+# ============================ 4. Debian/proot opcional ============================
+ui_step_begin 4 $STEP_TOTAL "Debian / proot-distro (opcional)"
+ui_sub "OpenCode, WARP/Tor, proxies y herramientas de desarrollo solo se ejecutan dentro de Debian"
+DISTRO_CHOICE="${OCI_DISTRO:-}"
+if [ -z "$DISTRO_CHOICE" ]; then
+  if [ "$TERMUX" = 1 ]; then
+    if [ -t 0 ]; then
+      printf '¿Instalar Debian ahora? Puede descargar varios cientos de MB. [s/N] '
+      IFS= read -r _distro_answer || _distro_answer=""
+    elif [ -r /dev/tty ]; then
+      printf '¿Instalar Debian ahora? Puede descargar varios cientos de MB. [s/N] ' > /dev/tty
+      IFS= read -r _distro_answer < /dev/tty || _distro_answer=""
+    else
+      _distro_answer=""
+    fi
+    case "${_distro_answer,,}" in s|si|sí|y|yes) DISTRO_CHOICE=1;; *) DISTRO_CHOICE=0;; esac
   else
-    ui_warn "warp-plus ausente; oci usara Tor y proxies"
-    WARNS+=("warp-plus ausente")
+    DISTRO_CHOICE=0
   fi
-  if command -v usque >/dev/null 2>&1 || [ -x "$BIN_DIR/usque" ]; then
-    ui_ok "usque instalado (WARP MASQUE por TCP 443)"
+fi
+if [ "$DISTRO_CHOICE" = 1 ]; then
+  DISTRO_ARGS=(--install-distro)
+  [ "${OCI_FORCE:-0}" = 1 ] && DISTRO_ARGS+=(--force)
+  [ -n "${OCI_TARGET:-}" ] && DISTRO_ARGS+=(--target "$OCI_TARGET")
+  OCUI_COLOR="$OCI_COLOR_KEEP" PREFIX="${PREFIX:-}" DISTRO_DIST=debian bash "$STATE_DIR/oci.sh" "${DISTRO_ARGS[@]}"
+  OC_RC=$?
+  ui_kill_bg
+  if [ "$OC_RC" = 0 ] && [ -x "$STATE_DIR/opencode-wrapper.sh" ]; then
+    ui_ok "Debian '${DISTRO_NAME:-oci}' lista mediante proot-distro"
+    ui_ok "OpenCode se inicia dentro del contenedor Debian"
+    ui_step_end
   else
-    ui_warn "usque ausente; WARP solo por warp-plus (instala con: oci --install-usque)"
+    ui_bad "no se pudo preparar Debian (codigo $OC_RC)"
+    ui_sub "revisa $STATE_DIR/distro.log; luego ejecuta: oci --install-distro"
+    FAILS+=("instalacion Debian/proot fallo (codigo $OC_RC)")
+    ui_step_fail
   fi
-  ui_step_end
 else
-  ui_bad "opencode no quedo instalado (codigo $OC_RC)"
-  ui_sub "revisa el detalle de arriba; luego ejecuta: oci --repair"
-  FAILS+=("opencode --install fallo (codigo $OC_RC)")
-  ui_step_fail
+  ui_ok "Debian omitida; instala después con: oci --install-distro"
+  ui_step_end
 fi
 
 # ============================ 5. docs ============================

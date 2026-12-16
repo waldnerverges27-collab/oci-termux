@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# oci - OpenCode Infinite para Termux, nativo. MIT.
-# Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
+# oci - OpenCode Infinite para Termux con Debian/proot-distro. MIT.
+# OpenCode, egress y herramientas de desarrollo se ejecutan dentro del guest Debian.
 set -u
 umask 022
 VERSION="2.6.2"
@@ -16,15 +16,8 @@ DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
 LIMIT_FLAG="$STATE_DIR/limit.flag"; ASK_FLAG="$STATE_DIR/ask.flag"; ASK_LAST="$STATE_DIR/ask.last"
 ROT_LOG="$STATE_DIR/rotations.log"; OC_PIDS="$STATE_DIR/oc.pids"; PATTERNS="$STATE_DIR/patterns.conf"
 LAST_FOLDER="$STATE_DIR/last_folder"; AUTH_SNAP="$STATE_DIR/auth_snapshot/auth.json"
-WARP_BIN="${PREFIX:+$PREFIX/bin/}warp-plus"; USQUE_BIN="${PREFIX:+$PREFIX/bin/}usque"
 DRY="${OCI_DRY:-0}"; FORCE="${FORCE:-0}"; SKIP_SUM="${SKIP_SUM:-0}"; ESC=$'\e'
 SELF="$(readlink -f "$0" 2>/dev/null || true)"; OCI_SELF="$SELF"
-OCB_LIB=""
-for _cand in "${BASH_SOURCE[0]%/*}/ocb.sh" "${SELF:+${SELF%/*}/ocb.sh}" "${BASH_SOURCE[0]%/*}/../bin/ocb.sh" "$HOME/.opencode/ocb.sh"; do
-  [ -n "$_cand" ] && [ -f "$_cand" ] && { OCB_LIB="$_cand"; break; }
-done
-unset _cand
-[ -n "$OCB_LIB" ] && . "$OCB_LIB"
 MODES_LIB=""
 for _cand in "${BASH_SOURCE[0]%/*}/modes.sh" "${SELF:+${SELF%/*}/modes.sh}" "${BASH_SOURCE[0]%/*}/../bin/modes.sh" "$STATE_DIR/modes.sh" "$HOME/.opencode/modes.sh"; do
   [ -n "$_cand" ] && [ -f "$_cand" ] && { MODES_LIB="$_cand"; break; }
@@ -49,13 +42,15 @@ SK=(); SG=(); ST=(); SD=(); SL=(); SH=(); SO=()
 add_set(){ SK+=("$1"); SG+=("$2"); ST+=("$3"); SD+=("$4"); SL+=("$5"); SH+=("$6"); SO+=("${7:-}"); }
 add_set OC_EGRESS_DEFAULT Conexion enum AUTO Egress 'AUTO = ruta mas rapida medida y cae a las demas. ASK pregunta.' AUTO,ASK,WARP,TOR,PROXY,NONE
 add_set OC_OTHER_WINDOW Conexion enum OPEN 'Si ya hay opencode' 'Otra ventana de oci con sesion: OPEN, CLOSE o ASK.' OPEN,CLOSE,ASK
-add_set WARP_PORT Warp num 8086 'Puerto SOCKS de WARP' 'SOCKS local de warp-plus.' 1:65535
-add_set WARP_HTTP_PORT Warp num 8119 'Puerto HTTP de WARP' 'Puente HTTP para opencode.' 1:65535
+add_set DISTRO_NAME Debian text oci 'Nombre del contenedor' 'Alias de proot-distro.' ''
+add_set DISTRO_PROFILE Debian enum full 'Perfil Debian' 'full instala también herramientas de desarrollo; minimal mantiene el runtime.' full,minimal
+add_set WARP_PORT Warp num 8086 'Puerto SOCKS de WARP' 'Puerto local guest para WARP.' 1:65535
+add_set WARP_HTTP_PORT Warp num 8119 'Puerto HTTP de WARP' 'Listener HTTP guest: puente Privoxy o proxy directo de usque.' 1:65535
 add_set WARP_EXTRA Warp text '' 'Opciones de warp-plus' 'Extra: --scan, --cfon --country US, --gool.' ''
-add_set WARP_WAIT Warp num 20 'Espera WARP (s)' 'Maximo esperando el puerto SOCKS.' 5:120
-add_set WARP_MODE Warp enum auto 'Motor de WARP' 'auto = warp-plus (WireGuard); usque = MASQUE/HTTP2 si UDP bloqueado.' auto,warp-plus,usque
-add_set USQUE_MODE Warp enum http-proxy 'Modo de usque' 'http-proxy (HTTP CONNECT) o l4-http-proxy (mas ligero).' http-proxy,l4-http-proxy
-add_set USQUE_HTTP2 Warp bool 1 'usque por HTTP/2' 'http-proxy por TCP 443 en vez de QUIC/UDP.' ''
+add_set WARP_WAIT Warp num 20 'Espera WARP (s)' 'Máximo esperando el listener proxy del motor.' 5:120
+add_set WARP_MODE Warp enum auto 'Motor de WARP' 'auto prueba motores; warp-plus usa WireGuard y usque MASQUE. El acceso host es una URL HTTP del guest.' auto,warp-plus,usque
+add_set USQUE_MODE Warp enum http-proxy 'Modo de usque' 'http-proxy (HTTP CONNECT) o l4-http-proxy (HTTP/3 CONNECT ligero).' http-proxy,l4-http-proxy
+add_set USQUE_HTTP2 Warp bool 1 'usque por HTTP/2' 'Solo http-proxy: usa TCP 443 en vez de HTTP/3/QUIC.' ''
 add_set TOR_SOCKS_PORT Tor num 9050 'Puerto SOCKS de Tor' 'SOCKS del Tor que arranca oci.' 1:65535
 add_set TOR_HTTP_PORT Tor num 8118 'Puerto HTTP del puente' 'Debe estar libre.' 1:65535
 add_set TOR_BOOTSTRAP_WAIT Tor num 120 'Espera bootstrap (s)' 'Maximo esperando circuito Tor.' 30:900
@@ -101,6 +96,9 @@ load_cfg(){ local i k v
     printf -v "$k" '%s' "$v"; done
   case $OC_EGRESS_DEFAULT in AUTO|ASK|WARP|TOR|PROXY|NONE) ;; *) OC_EGRESS_DEFAULT=AUTO ;; esac
   case ${OC_OTHER_WINDOW:-OPEN} in OPEN|CLOSE|ASK) ;; *) OC_OTHER_WINDOW=OPEN ;; esac
+  DISTRO_DIST=debian
+  [[ ${DISTRO_NAME:-oci} =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$ ]] || DISTRO_NAME=oci
+  case ${DISTRO_PROFILE:-full} in full|minimal) ;; *) DISTRO_PROFILE=full ;; esac
   EGRESS=$OC_EGRESS_DEFAULT
   SETUP_DONE=$(cfg_get SETUP_DONE 0); load_patterns
   COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0
@@ -124,6 +122,12 @@ say(){ local k=$1; shift; [ "${OPT_QUIET:-0}" = 1 ] && [ "$k" != err ] && return
 pause(){ [ "${OPT_QUIET:-0}" = 1 ] && return 0; printf '\nPulsa una tecla...'; IFS= read -rsn1 _ || true; }
 confirm(){ local a; printf '\n%s [s/N] ' "$1"; IFS= read -r a || return 1; case "${a,,}" in s|si|sí|y|yes) return 0 ;; esac; return 1; }
 ask(){ printf '\n%s [%s]: ' "$1" "$2"; local a; IFS= read -r a || return 1; ANSWER=${a:-$2}; return 0; }
+DISTRO_LIB=""
+for _cand in "${BASH_SOURCE[0]%/*}/distro.sh" "${SELF:+${SELF%/*}/distro.sh}" "$STATE_DIR/distro.sh" "$HOME/.local/share/oci/distro.sh"; do
+  [ -n "$_cand" ] && [ -f "$_cand" ] && { DISTRO_LIB="$_cand"; break; }
+done
+unset _cand
+[ -n "$DISTRO_LIB" ] && . "$DISTRO_LIB"
 reset_items(){ ML=(); MV=(); MH=(); }
 item(){ ML+=("$1"); MV+=("${2:-}"); MH+=("${3:-}"); }
 menu(){ local title=$1 foot=${2:-} n i k r num=""; n=${#ML[@]}
@@ -144,205 +148,77 @@ menu(){ local title=$1 foot=${2:-} n i k r num=""; n=${#ML[@]}
           num=$((10#$num)); i=$(( num - 1 ))
           [ "$num" -ge 1 ] && [ "$i" -lt "$n" ] && { MRES=$i; return 0; }
         fi;; esac; done; }
-pkg_install(){ [ "$TERMUX" = 1 ] || return 1; command -v pkg >/dev/null || return 1
+pkg_install(){ [ "${TERMUX:-0}" = 1 ] || return 1; command -v pkg >/dev/null || return 1
   mkdir -p "$STATE_DIR" || return 1
   pkg install -y "$@" >>"$STATE_DIR/install.log" 2>&1; }
 need_cmd(){ command -v "$1" >/dev/null 2>&1; }
-ensure_deps(){ local want=() m
-  for m in curl tor privoxy tar unzip gzip; do need_cmd "$m" || want+=("$m"); done
+ensure_deps(){
+  local want=() m
+  for m in curl tar gzip proot proot-distro; do need_cmd "$m" || want+=("$m"); done
   [ ${#want[@]} -gt 0 ] || return 0
-  say warn "Faltan paquetes: ${want[*]}"; need_cmd privoxy || pkg_install tur-repo
-  pkg_install "${want[@]}" || say err "algun paquete fallo"; return 0; }
-port_open(){ (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-port_wait(){ local i; for ((i=0;i<$3;i++)); do if port_open "$1"; then [ "$2" = up ] && return 0; else [ "$2" = down ] && return 0; fi; sleep 1; done; return 1; }
-trace_get(){ local a=(); [ -n "${PROXY_URL:-}" ] && a=(-x "$PROXY_URL"); curl -s -m 15 "${a[@]}" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null; }
+  if [ "${TERMUX:-0}" = 1 ]; then
+    say info "Instalando dependencias Termux: ${want[*]}"
+    pkg_install "${want[@]}" || { say err 'no se pudieron instalar proot/proot-distro'; return 1; }
+  else
+    say warn "faltan dependencias del host: ${want[*]}"
+  fi
+}
+_distro_egress_call(){
+  local action=$1 method=$2 out rc url attempts i deadline
+  if [ "$method" = WARP ] || [ "$method" = TOR ]; then
+    out=$(distro_login_detached "$method" "$action" 2>&1) || {
+      EGRESS_ERR=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n1)
+      [ -n "$EGRESS_ERR" ] || EGRESS_ERR="no se pudo iniciar $method dentro de Debian"
+      return 1
+    }
+    case "$method" in TOR) attempts=${TOR_BOOTSTRAP_WAIT:-120};; *) attempts=${WARP_WAIT:-20};; esac
+    [[ $attempts =~ ^[0-9]+$ ]] || { [ "$method" = TOR ] && attempts=120 || attempts=20; }
+    attempts=$((attempts + 35))
+    deadline=$((SECONDS + attempts))
+    for ((i=0;i<attempts;i++)); do
+      [ "$SECONDS" -lt "$deadline" ] || break
+      out=$(distro_guest_call egress-check "$method" 2>&1); rc=$?
+      [ "$rc" = 0 ] && break
+      [ "$SECONDS" -lt "$deadline" ] && sleep 1
+    done
+    if [ "$rc" != 0 ]; then
+      EGRESS_ERR=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n1)
+      [ -n "$EGRESS_ERR" ] || EGRESS_ERR="falló la ruta $method dentro de Debian"
+      distro_guest_call egress-down "$method" >/dev/null 2>&1 || true
+      return 1
+    fi
+  else
+    out=$(distro_guest_call "$action" "$method" 2>&1); rc=$?
+    if [ "$rc" != 0 ]; then
+      EGRESS_ERR=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n1)
+      [ -n "$EGRESS_ERR" ] || EGRESS_ERR="falló la ruta $method dentro de Debian"
+      return "$rc"
+    fi
+  fi
+  url=$(printf '%s\n' "$out" | grep -E '^https?://(127\.0\.0\.1|localhost):[0-9]+$' | tail -n1)
+  [ "$method" = NONE ] || [ -n "$url" ] || { EGRESS_ERR="Debian no devolvió un proxy para $method"; return 1; }
+  PROXY_URL=$url; EGRESS_ERR=""
+  case "$method" in WARP|TOR) ROUTE_OWNED=1;; esac
+}
+trace_get(){ distro_guest_call trace "${PROXY_URL:-}" 2>/dev/null; }
 current_ip(){ trace_get | sed -n 's/^ip=//p'; }
-gateway_ok(){ local code a=(); [ -n "${PROXY_URL:-}" ] && a=(-x "$PROXY_URL")
-  code=$(curl -s -o /dev/null -m 12 -w '%{http_code}' "${a[@]}" https://opencode.ai/ 2>/dev/null)
-  case "$code" in 2*|3*|401|403|404) return 0 ;; *) log "gateway: HTTP $code"; return 1 ;; esac; }
+gateway_ok(){ distro_guest_call gateway-ok "${PROXY_URL:-}" >/dev/null 2>&1; }
 export_proxy(){ export NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,127.0.0.1,::1"
   if [ -n "${PROXY_URL:-}" ]; then export HTTP_PROXY="$PROXY_URL" HTTPS_PROXY="$PROXY_URL" ALL_PROXY="$PROXY_URL" http_proxy="$PROXY_URL" https_proxy="$PROXY_URL" all_proxy="$PROXY_URL"
   else unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; fi; }
-warp_installed(){ need_cmd warp-plus; }
-# _gh_asset <api_releases_url> <patron>: nombre exacto del asset segun la API de GitHub (los releases de usque llevan la version en el nombre)
-_gh_asset(){ local j; j=$(curl -fsSL -m 20 "$1" 2>/dev/null) || return 1
-  printf '%s' "$j" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*"(https:[^"]+)"$/\1/' | grep -E "$2" | head -n1; }
-# _warp_fetch <url> <patron> <destino> [<url2> ...]: prueba cada URL; deja el binario que coincide en <destino>
-_warp_fetch(){ local pat=$2 dst=$3 b u msg; shift 3
-  need_cmd unzip || pkg_install unzip; WARP_FETCH_ERR=""
-  for u in "$@"; do [ -n "$u" ] || continue
-    rm -rf "$STATE_DIR/warp.x"; mkdir -p "$STATE_DIR/warp.x"
-    if [ "${OB_UI:-0}" = 1 ]; then ui_download "$u" "$STATE_DIR/warp.zip" "${dst##*/}" || { WARP_FETCH_ERR="descarga fallida: $u"; log "descarga fallida: $u"; continue; }
-    else msg=$(curl -fsSL -m 300 "$u" -o "$STATE_DIR/warp.zip" 2>&1) || { WARP_FETCH_ERR="${msg:-curl fallo}"; log "descarga fallida: $u ($msg)"; continue; }; fi
-    unzip -o -q "$STATE_DIR/warp.zip" -d "$STATE_DIR/warp.x" || { WARP_FETCH_ERR='zip invalido'; continue; }
-    b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name "$pat" | head -n1)
-    [ -n "$b" ] || { WARP_FETCH_ERR="zip sin $pat"; continue; }
-    mv -f "$b" "$dst"; chmod 755 "$dst"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; WARP_FETCH_ERR=""; return 0; done
-  rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; return 1; }
-WARP_PIN="1.2.6"
-install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local name pfx api
-  pfx="https://github.com/bepass-org/warp-plus/releases"; api="$pfx/latest"
-  case "$(uname -m)" in aarch64|arm64) name=android-arm64;; x86_64|amd64) name=linux-amd64;; *) return 1;; esac
-  if [ -n "${WARP_URL:-}" ]; then _warp_fetch "" 'warp-plus*' "$WARP_BIN" "$WARP_URL" || return 1
-  else _warp_fetch "" 'warp-plus*' "$WARP_BIN" \
-      "$(_gh_asset "$api" "warp-plus_[^\"]*${name}\\.zip")" \
-      "$pfx/latest/download/warp-plus_${name}.zip" \
-      "$pfx/download/v${WARP_PIN}/warp-plus_${name}.zip" || return 1; fi
-  log 'warp-plus instalado'; }
-# install_usque: MASQUE de Cloudflare (usque, MIT) como alternativa a warp-plus cuando UDP esta bloqueado.
-# Los releases de usque se llaman usque_<version>_<plataforma>.zip, asi que el nombre exacto sale de la API.
-USQUE_PIN="5.0.0"
-install_usque(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local name pfx api
-  pfx="https://github.com/Diniboy1123/usque/releases"; api="$pfx/latest"
-  case "$(uname -m)" in aarch64|arm64) name=android_arm64;; x86_64|amd64) name=linux_amd64;; *) return 1;; esac
-  if [ -n "${USQUE_URL:-}" ]; then _warp_fetch "" 'usque*' "$USQUE_BIN" "$USQUE_URL" || return 1
-  else _warp_fetch "" 'usque*' "$USQUE_BIN" \
-      "$(_gh_asset "$api" "usque_[^\"]*_${name}\\.zip")" \
-      "$pfx/download/v${USQUE_PIN}/usque_${USQUE_PIN}_${name}.zip" \
-      "$pfx/latest/download/usque_${name}.zip" || return 1; fi
-  log 'usque instalado'; }
-usque_installed(){ [ -x "$USQUE_BIN" ] || need_cmd usque; }
-usque_cfg(){ printf '%s' "$STATE_DIR/usque.json"; }
-warp_running(){ port_open "$WARP_PORT"; }
+warp_installed(){ distro_tool_installed WARP; }
+usque_installed(){ distro_tool_installed USQUE; }
 warp_engine(){ cat "$STATE_DIR/warp.engine" 2>/dev/null || printf ''; }
-# Lee /proc/PID/cmdline sin ruido: bash aplica las redirecciones de izquierda a derecha,
-# asi que 2>/dev/null va ANTES de < para callar el aviso si el pid ya murio.
-pid_cmdline(){ local p=${1:-}
-  [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && [ -r "/proc/$p/cmdline" ] || return 1
-  tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline"; }
-# Ultimo motivo de error de warp.log, en una linea corta.
-warp_why(){ local l
-  l=$(grep -E 'level=(ERROR|FATAL)' "$STATE_DIR/warp.log" 2>/dev/null | tail -n1 | sed -E 's/.*msg="?//; s/"[[:space:]]*$//; s/[[:space:]]+$//')
-  printf '%s' "${l:0:120}"; }
-# Ultima linea util de tor.log, en una linea corta.
-tor_why(){ local l
-  l=$(grep -E '\[[a-z]+\]' "$STATE_DIR/tor.log" 2>/dev/null | tail -n1 | sed -E 's/^[A-Z][a-z]{2} [0-9]+ [0-9:.]+ //; s/^\[[a-z]+\] //')
-  printf '%s' "${l:0:120}"; }
-warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null)
-  [ -n "$p" ] && pid_cmdline "$p" | grep -qaE 'warp-plus|usque' && kill "$p" 2>/dev/null
-  rm -f "$STATE_DIR/warp.pid"
-  p=$(cat "$STATE_DIR/privoxy-warp.pid" 2>/dev/null)
-  [ -n "$p" ] && pid_cmdline "$p" | grep -qaF "privoxy-warp.conf" && kill "$p" 2>/dev/null
-  rm -f "$STATE_DIR/privoxy-warp.pid" "$STATE_DIR/warp.engine"; port_wait "$WARP_PORT" down 5 || true; }
-# Ultimo motivo de error de usque.log.
-usque_why(){ local l
-  l=$(grep -Ei 'error|failed|fatal' "$STATE_DIR/usque.log" 2>/dev/null | tail -n1 | sed -E 's/^[0-9]{4}\/[0-9]{2}\/[0-9]{2} [0-9:]+ //' | tr -d '"')
-  printf '%s' "${l:0:120}"; }
-# usque_start: WARP por MASQUE (Cloudflare). HTTP/2 = TCP 443 (sirve con UDP bloqueado); si no, QUIC/UDP.
-usque_start(){ local cfg pid i why t ub=usque
-  usque_installed || { log 'usque ausente'; EGRESS_ERR='usque ausente'; return 1; }
-  [ -x "$USQUE_BIN" ] && ub=$USQUE_BIN
-  cfg=$(usque_cfg)
-  ROUTE_OWNED=1
-  [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_PORT"; return 0; }
-  warp_running && [ "$(warp_engine)" != usque ] && warp_stop
-  mkdir -p "$STATE_DIR"; : > "$STATE_DIR/usque.log"
-  if [ ! -s "$cfg" ]; then
-    log 'usque: registrando identidad MASQUE'
-    ( cd "$STATE_DIR" && timeout 90 "$ub" -c "$cfg" register >>"$STATE_DIR/usque.log" 2>&1 </dev/null )
-    if [ ! -s "$cfg" ]; then why=$(usque_why); EGRESS_ERR="usque no registro${why:+: $why}"
-      log "usque: $EGRESS_ERR"; return 1; fi; fi
-  # l4-http-proxy solo habla HTTP/3 (UDP) y no acepta --http2; http-proxy acepta --http2 (TCP 443).
-  local sm=${USQUE_MODE:-http-proxy}; case $sm in l4-http-proxy|http-proxy) ;; *) sm=http-proxy;; esac
-  local margs=()
-  [ "$sm" = http-proxy ] && [ "${USQUE_HTTP2:-1}" = 1 ] && margs=(--http2)
-  ( cd "$STATE_DIR" && exec "$ub" -c "$cfg" "$sm" -b 127.0.0.1 -p "$WARP_PORT" "${margs[@]}" ) >>"$STATE_DIR/usque.log" 2>&1 &
-  pid=$!; echo "$pid" > "$STATE_DIR/warp.pid"; printf 'usque\n' > "$STATE_DIR/warp.engine"
-  local wwait=${WARP_WAIT:-20}; [ "$wwait" -ge 5 ] 2>/dev/null || wwait=20
-  for ((i=0;i<wwait;i++)); do port_open "$WARP_PORT" && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-  if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid" "$STATE_DIR/warp.engine"
-    why=$(usque_why); EGRESS_ERR="usque no abrio el puerto${why:+: $why}"
-    log "usque no abrio puerto: $EGRESS_ERR"; return 1; fi
-  PROXY_URL="http://127.0.0.1:$WARP_PORT"; sleep 2
-  t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { EGRESS_ERR='usque no sale por WARP (trace sin warp=on)'; log 'usque no activo'; return 1; }
-  gateway_ok || { EGRESS_ERR='gateway sin respuesta'; return 1; }; }
-warp_bridge(){ printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$WARP_HTTP_PORT" "$WARP_PORT" > "$STATE_DIR/privoxy-warp.conf"
-  port_open "$WARP_HTTP_PORT" && return 0; need_cmd privoxy || return 1
-  privoxy --no-daemon "$STATE_DIR/privoxy-warp.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_HTTP_PORT" up 10; }
-# warp_extra_args: solo se aceptan las opciones utiles de warp-plus; el resto se ignora.
-warp_extra_args(){ WEXTRA=(); local tok i n; local -a w=()
-  [ -n "${WARP_EXTRA:-}" ] || return 0
-  read -r -a w <<< "$WARP_EXTRA"; n=${#w[@]}
-  for ((i=0;i<n;i++)); do tok=${w[i]}; case $tok in
-    --scan|--gool|--cfon) WEXTRA+=("$tok");;
-    --country) [ "${w[i+1]:-}" ] && [[ ${w[i+1]} =~ ^[A-Za-z]{2}$ ]] && { WEXTRA+=(--country "${w[i+1]^^}"); i=$((i+1)); };;
-  esac; done; return 0; }
-warp_start(){ case ${WARP_MODE:-auto} in
-    usque) usque_start; return $?;;
-    warp-plus) warp_plus_start; return $?;;
-    *) if warp_installed; then warp_plus_start && return 0
-         usque_installed && { log 'warp: paso a usque (MASQUE)'; usque_start && return 0; }
-         [ -n "$EGRESS_ERR" ] || EGRESS_ERR='warp-plus ausente'; log "warp: $EGRESS_ERR"; return 1
-       elif usque_installed; then usque_start; return $?
-       else log 'warp-plus ausente'; EGRESS_ERR='warp sin motor (oci --install-warp o --install-usque)'; return 1; fi;;
-  esac; }
-warp_plus_start(){ warp_installed || { log 'warp-plus ausente'; EGRESS_ERR='warp-plus ausente'; return 1; }
-  ROUTE_OWNED=1
-  [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; return 0; }
-  warp_running && [ "$(warp_engine)" = usque ] && warp_stop
-  mkdir -p "$STATE_DIR"
-  if ! warp_running; then : > "$STATE_DIR/warp.log"; warp_extra_args
-    local wwait=${WARP_WAIT:-20}; [ "$wwait" -ge 5 ] 2>/dev/null || wwait=20
-    warp-plus -b "127.0.0.1:$WARP_PORT" -4 "${WEXTRA[@]}" >>"$STATE_DIR/warp.log" 2>&1 & local wp=$!; echo "$wp" > "$STATE_DIR/warp.pid"; printf 'warp-plus\n' > "$STATE_DIR/warp.engine"
-    local i; for ((i=0;i<wwait;i++)); do port_open "$WARP_PORT" && break; kill -0 "$wp" 2>/dev/null || break; sleep 1; done
-    if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid" "$STATE_DIR/warp.engine"
-      EGRESS_ERR=$(warp_why); [ -n "$EGRESS_ERR" ] || EGRESS_ERR='warp-plus no abrio el puerto'
-      log "warp no abrio puerto: $EGRESS_ERR"; return 1; fi; fi
-  warp_bridge || { EGRESS_ERR='privoxy no disponible'; log 'warp sin puente privoxy'; return 1; }
-  PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; sleep 2
-  local t; t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { EGRESS_ERR='la ruta no sale por WARP (trace sin warp=on)'; log 'warp no activo'; return 1; }
-  gateway_ok || { EGRESS_ERR='gateway sin respuesta'; return 1; }; }
-# warp_rotate: nueva identidad. warp-plus: borra su cache (nuevo registro). usque: borra usque.json (nuevo MASQUE).
-warp_rotate(){ EGRESS_ERR=""; local eng; eng=$(warp_engine)
-  warp_stop; [ -n "$eng" ] || eng=warp-plus; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"
-  if [ "$eng" = usque ] || [ "${WARP_MODE:-auto}" = usque ]; then rm -f "$(usque_cfg)"; fi
-  sleep 1; warp_start; }
-tor_running(){ port_open "$TOR_SOCKS_PORT"; }
-tor_start(){ EGRESS_ERR=""; need_cmd tor || { EGRESS_ERR='falta tor'; return 1; }; need_cmd privoxy || { EGRESS_ERR='falta privoxy'; return 1; }
-  ROUTE_OWNED=1
-  [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; return 0; }
-  if ! tor_running; then mkdir -p "$STATE_DIR/tor"; : > "$STATE_DIR/tor.log"
-    tor --SocksPort "127.0.0.1:$TOR_SOCKS_PORT" --DataDirectory "$STATE_DIR/tor" --Log "notice file $STATE_DIR/tor.log" >/dev/null 2>&1 & local tp=$!; echo "$tp" > "$STATE_DIR/tor.pid"
-    local i ok=0 died=0; for ((i=0;i<TOR_BOOTSTRAP_WAIT;i++)); do
-      grep -q 'Bootstrapped 100%' "$STATE_DIR/tor.log" 2>/dev/null && { ok=1; break; }
-      kill -0 "$tp" 2>/dev/null || { died=1; break; }; sleep 1; done
-    if [ "$ok" != 1 ] && grep -q 'Bootstrapped 100%' "$STATE_DIR/tor.log" 2>/dev/null; then ok=1; fi
-    if [ "$ok" != 1 ]; then local why; why=$(tor_why)
-      if [ "$died" = 1 ]; then EGRESS_ERR="tor se cerro${why:+: $why}"
-      else EGRESS_ERR="tor sin bootstrap en ${TOR_BOOTSTRAP_WAIT}s${why:+: $why}"; fi
-      log "tor no arranco: $EGRESS_ERR"; tor_stop >/dev/null 2>&1 || true; return 1; fi; fi
-  printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$TOR_HTTP_PORT" "$TOR_SOCKS_PORT" > "$STATE_DIR/privoxy.conf"
-  if ! port_open "$TOR_HTTP_PORT"; then privoxy --no-daemon "$STATE_DIR/privoxy.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy.pid"
-    port_wait "$TOR_HTTP_PORT" up 10 || { EGRESS_ERR='privoxy no disponible'; log 'tor sin puente privoxy'; return 1; }; fi
-  PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; ROUTE_OWNED=1
-  curl -s -m 30 -x "$PROXY_URL" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || { EGRESS_ERR='la ruta TOR no responde (trace sin ip)'; log 'tor sin salida'; return 1; }; }
-tor_stop(){ local tp pp; tp=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
-  [ -n "$tp" ] && pid_cmdline "$tp" | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
-  pp=$(cat "$STATE_DIR/privoxy.pid" 2>/dev/null)
-  [ -n "$pp" ] && pid_cmdline "$pp" | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
-proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 budget=60 deadline remaining code
-  [ "${PROBE_MODE:-0}" = 1 ] && budget=30
-  deadline=$((SECONDS + budget))
-  if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL" 2>/dev/null); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" 2>/dev/null | head -c 1048576); fi
-  [ -n "$raw" ] || { EGRESS_ERR='sin lista de proxies'; log 'lista de proxies vacia'; return 1; }
-  if [ "${PROXY_LIST_MIN_BYTES:-0}" -gt 0 ] && [ "$(printf '%s' "$raw" | wc -c)" -lt "$PROXY_LIST_MIN_BYTES" ]; then
-    EGRESS_ERR="lista de proxies demasiado corta ($(printf '%s' "$raw" | wc -c) < $PROXY_LIST_MIN_BYTES bytes)"; log "proxy_pick: $EGRESS_ERR"; return 1; fi
-  list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
-  [ -n "$list" ] || { EGRESS_ERR='lista de proxies sin ip:puerto'; log 'lista de proxies sin ip:puerto'; return 1; }
-  while IFS= read -r p; do tries=$(( tries + 1 )); [ "$tries" -gt "$PROXY_TRY_MAX" ] && break
-    [ "${OPT_QUIET:-0}" = 1 ] || [ $(( tries % 5 )) -ne 0 ] || printf '    probando proxies: %d/%d\n' "$tries" "$PROXY_TRY_MAX"
-    remaining=$(( deadline - SECONDS )); [ "$remaining" -gt 0 ] || break
-    [ "$remaining" -gt "$PROXY_PROBE_TIMEOUT" ] && remaining=$PROXY_PROBE_TIMEOUT
-    [ "$DRY" = 1 ] && { PROXY_URL="http://$p"; return 0; }
-    curl -s -m "$remaining" -x "http://$p" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || continue
-    if [ "${PROXY_API_CHECK:-0}" = 1 ] && [ -n "${PROXY_API_CHECK_URL:-}" ]; then
-      code=$(curl -s -o /dev/null -w '%{http_code}' -m "$remaining" -x "http://$p" "$PROXY_API_CHECK_URL" 2>/dev/null)
-      [ "$code" = 000 ] || [ -z "$code" ] && continue; fi
-    PROXY_URL="http://$p"; return 0; done <<< "$list"
-  EGRESS_ERR="ningun proxy respondio ($tries probados)"; log "proxy_pick: $EGRESS_ERR"; return 1; }
-method_installed(){ case $1 in WARP) case ${WARP_MODE:-auto} in usque) usque_installed;; *) warp_installed || usque_installed;; esac;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; NONE) return 0;; *) return 1;; esac; }
+warp_running(){ [ -n "$(warp_engine)" ]; }
+warp_stop(){ distro_guest_call egress-down WARP >/dev/null 2>&1 || true; }
+tor_stop(){ distro_guest_call egress-down TOR >/dev/null 2>&1 || true; }
+warp_start(){ _distro_egress_call egress-up WARP; }
+warp_rotate(){ _distro_egress_call egress-rotate WARP; }
+tor_start(){ _distro_egress_call egress-up TOR; }
+proxy_pick(){ _distro_egress_call egress-up PROXY; }
+install_warp(){ distro_install_warp; }
+install_usque(){ distro_install_usque; }
+method_installed(){ case $1 in WARP) case ${WARP_MODE:-auto} in usque) usque_installed;; warp-plus) distro_tool_installed WARP-PLUS;; *) warp_installed || usque_installed;; esac;; TOR) distro_tool_installed TOR;; PROXY) distro_installed;; NONE) return 0;; *) return 1;; esac; }
 now_ms(){ local t; t=$(date +%s%3N 2>/dev/null); [[ $t =~ ^[0-9]{13,}$ ]] && { printf '%s' "$t"; return 0; }; printf '%s000' "$(date +%s)"; }
 method_ms(){ local v; v=$(cat "$STATE_DIR/method_$1.ms" 2>/dev/null); [[ $v =~ ^[0-9]+$ ]] && printf '%s' "$v"; }
 # auto_pick: la ruta instalada mas rapida segun la ultima medicion; vacio = ninguna medida aun.
@@ -370,7 +246,7 @@ egress_auto(){ local m first="" found=0; local -a order=(); PROBE_MODE=1
   for m in "${order[@]}"; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { PROXY_URL=""; PROBE_MODE=0; say warn '  ninguna ruta con tunel levanto; uso conexion directa (NONE).'; return 0; }
     say info "Probando ruta $m..."; egress_new && { PROBE_MODE=0; return 0; }; egress_down; done; PROBE_MODE=0; return 1; }
-egress_down(){ case $EGRESS in WARP|AUTO) warp_stop 2>/dev/null || true;; TOR) tor_stop 2>/dev/null || true;; esac; PROXY_URL=""; }
+egress_down(){ case $EGRESS in WARP|AUTO) warp_stop 2>/dev/null || true;; TOR) tor_stop 2>/dev/null || true;; esac; PROXY_URL=""; ROUTE_OWNED=0; }
 ip_key(){ local ip=${1,,} left right a b n i out=""
   [[ $ip == *:* ]] || { printf '%s' "$ip"; return 0; }; ip=${ip%%\%*}
   if [[ $ip == *::* ]]; then left=${ip%%::*}; right=${ip#*::}
@@ -541,15 +417,32 @@ ask_rotate(){ local ans=""; printf '\nLimite de tasa. Rotar? [s/N] '; IFS= read 
   [[ ${ans,,} == s || ${ans,,} == si || ${ans,,} == sí || ${ans,,} == y || ${ans,,} == yes ]]; }
 egress_new(){ hunt_new; }
 rotar(){ case $EGRESS in AUTO|ASK) egress_auto WARP TOR PROXY;; *) egress_new;; esac; }
-setup_all(){ ensure_deps; declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet
-  FORCE="$FORCE" ob_install "${TARGET_VER:-}" || return 1
-  warp_installed || { say info 'WARP no instalado: instalando warp-plus...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP (warp-plus) instalado'; } || say warn "warp-plus no instalado (${WARP_FETCH_ERR:-fallo}); seguire con Tor y proxies."; }
-  usque_installed || { say info 'Instalando usque (WARP MASQUE)...'; install_usque && { log 'usque instalado'; say ok 'WARP (usque) instalado'; } || say warn "usque no instalado (opcional): ${WARP_FETCH_ERR:-fallo}"; }
+setup_all(){
+  ensure_deps || return 1
+  declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet
   [ -n "$OCI_SELF" ] && [ -f "$OCI_SELF" ] && { cp -f "$OCI_SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null; }
-  [ -n "$OCB_LIB" ] && [ -f "$OCB_LIB" ] && { mkdir -p "$HOME/.opencode"; cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null; }
+  [ -n "$DISTRO_LIB" ] && [ -f "$DISTRO_LIB" ] && cp -f "$DISTRO_LIB" "$STATE_DIR/distro.sh" 2>/dev/null
+  [ -n "${DISTRO_SOURCE_DIR:-}" ] && [ -f "$DISTRO_SOURCE_DIR/distro-guest.sh" ] && cp -f "$DISTRO_SOURCE_DIR/distro-guest.sh" "$STATE_DIR/distro-guest.sh" 2>/dev/null
+  write_cmd || return 1
+  distro_install || return 1
   modes_self_install; maint_self_install
   declare -F md_install_all >/dev/null 2>&1 && { md_install_all >/dev/null 2>&1 || true; modes_apply_default >/dev/null 2>&1 || true; }
-  cfg_set SETUP_DONE 1; SETUP_DONE=1; write_cmd; log 'instalacion completa'; }
+  cfg_set SETUP_DONE 1; SETUP_DONE=1; write_cmd; log 'instalacion Debian/proot completa'
+}
+distro_session_ready(){
+  local root
+  root=$(distro_rootfs 2>/dev/null || true)
+  if distro_installed && [ -n "$root" ] && [ -x "$root/opt/oci/bin/opencode" ]; then
+    [ -x "$WRAP" ] || distro_write_opencode_wrapper || return 1
+    return 0
+  fi
+  if [ -t 0 ] && [ -t 1 ] && confirm 'Debian no está lista. ¿Instalar o reparar ahora?'; then
+    setup_all
+    return $?
+  fi
+  say err 'Debian es opcional y no está lista; confirma con oci --install-distro (o ejecútalo en una terminal para instalar ahora)'
+  return 1
+}
 modes_self_install(){ local src; [ -n "${MODES_LIB:-}" ] && [ -f "$MODES_LIB" ] || return 0
   src=$(readlink -f "$MODES_LIB" 2>/dev/null || printf '%s' "$MODES_LIB")
   mkdir -p "$STATE_DIR" "$HOME/.opencode" 2>/dev/null
@@ -565,40 +458,101 @@ maint_self_install(){ local src; [ -n "${MAINT_LIB:-}" ] && [ -f "$MAINT_LIB" ] 
 uninstall_modes(){ declare -F modes_reset_default >/dev/null 2>&1 && modes_reset_default
   declare -F md_remove_all >/dev/null 2>&1 && { md_remove_all >/dev/null 2>&1 || true; }
   modes_set_active '' 2>/dev/null || true; }
-dev_pull(){ local s0 s1 st f src
+dev_pull(){
+  local s0 s1 st f src
   [ -f "$STATE_DIR/oci.sh" ] && [ -n "${OCI_SELF:-}" ] && [ -f "$OCI_SELF" ] || return 0
   s0=$(readlink -f "$STATE_DIR/oci.sh" 2>/dev/null || printf '%s' "$STATE_DIR/oci.sh")
   s1=$(readlink -f "$OCI_SELF" 2>/dev/null || printf '%s' "$OCI_SELF")
   [ "$s0" != "$s1" ] || return 0
   st=$(mk_tmpdir "${TMPDIR:-/tmp}") || return 1
   cp -f "$OCI_SELF" "$st/oci.sh" || { rm -rf "$st"; return 1; }
-  for f in modes.sh maint.sh ocb.sh ui.sh; do
+  for f in modes.sh maint.sh distro.sh distro-guest.sh ui.sh; do
     src="${OCI_SELF%/*}/$f"; [ -f "$src" ] && cp -f "$src" "$st/$f"
   done
   cp -f "$STATE_DIR/oci.sh" "$STATE_DIR/oci.sh.bak" 2>/dev/null
   cp -f "$st/oci.sh" "$STATE_DIR/oci.sh"; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null
-  for f in modes.sh maint.sh; do [ -f "$st/$f" ] && cp -f "$st/$f" "$STATE_DIR/$f"; done
-  mkdir -p "$HOME/.opencode" 2>/dev/null
-  for f in ocb.sh ui.sh; do [ -f "$st/$f" ] && cp -f "$st/$f" "$HOME/.opencode/$f"; done
-  rm -rf "$st"; log 'dev: motor actualizado desde el repo'; return 0; }
-write_cmd(){ [ -n "$PREFIX" ] || return 1; mkdir -p "$PREFIX/bin" || return 1
-  local p d="$STATE_DIR/oci.sh"
-  printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$d" > "$PREFIX/bin/oci"; chmod 755 "$PREFIX/bin/oci"
-  # accesos directos: opencode-tor / opencode-warp / opencode-proxy abren opencode aqui con esa ruta
+  for f in modes.sh maint.sh distro.sh distro-guest.sh ui.sh; do [ -f "$st/$f" ] && cp -f "$st/$f" "$STATE_DIR/$f"; done
+  rm -rf "$st"; log 'dev: motor y runtime Debian actualizados desde el repo'; return 0
+}
+_oci_entry_matches(){
+  local path=$1 expected=$2 actual
+  [ -f "$path" ] && [ ! -L "$path" ] || return 1
+  actual=$(cat "$path" 2>/dev/null) || return 1
+  [ "$actual" = "$expected" ]
+}
+_oci_write_entry(){
+  local path=$1 expected=$2 mode=${3:-755} tmp
+  if [ -L "$path" ]; then
+    say warn "se conserva el symlink ajeno o modificado: $path"
+    return 1
+  fi
+  if [ -e "$path" ] && ! _oci_entry_matches "$path" "$expected"; then
+    say err "no se sobrescribe el archivo ajeno o modificado: $path"
+    return 1
+  fi
+  mkdir -p "${path%/*}" || return 1
+  tmp="$path.tmp.$$"
+  printf '%s\n' "$expected" > "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$path" || { rm -f "$tmp"; return 1; }
+}
+_oci_remove_entry(){
+  local path=$1 expected=$2
+  _oci_entry_matches "$path" "$expected" || return 0
+  rm -f -- "$path"
+}
+remove_cmds(){
+  [ -n "${PREFIX:-}" ] || return 0
+  local p d="$STATE_DIR/oci.sh" expected
+  expected=$(printf '#!/usr/bin/env bash\nexec bash "%s" "$@"' "$d")
+  _oci_remove_entry "$PREFIX/bin/oci" "$expected"
   for p in warp tor proxy; do
-    printf '#!/usr/bin/env bash\nexec bash "%s" --preset %s -- "$@"\n' "$d" "${p^^}" > "$PREFIX/bin/opencode-$p"; chmod 755 "$PREFIX/bin/opencode-$p"; done
-  return 0; }
-uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci" "$PREFIX/bin/opencode-warp" "$PREFIX/bin/opencode-tor" "$PREFIX/bin/opencode-proxy"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; }
-status_menu(){ local st
-  while :; do reset_items
-    st=$([ -x "$REAL_BIN" ] && echo "instalado $(installed_version)" || echo 'no instalado')
-    item 'opencode' "$st" 'Binario y parche.'; item 'glibc' "$(find_loader >/dev/null && echo ok || echo ausente)" 'Loader.'
-    item 'WARP' "$(warp_engine_desc)" 'Enter para instalar lo que falte.'
-    item 'Shim' "$([ -f "$SHIM" ] && echo ok || echo ausente)" 'Seccomp.'
-    item 'Lanzador' "$([ -f "$WRAP" ] && echo ok || echo ausente)" "$WRAP"; item 'Volver' '' ''
+    expected=$(printf '#!/usr/bin/env bash\nexec bash "%s" --preset %s -- "$@"' "$d" "${p^^}")
+    _oci_remove_entry "$PREFIX/bin/opencode-$p" "$expected"
+  done
+}
+write_cmd(){
+  [ -n "${PREFIX:-}" ] || return 1
+  mkdir -p "$PREFIX/bin" || return 1
+  local p d="$STATE_DIR/oci.sh" expected rc=0
+  expected=$(printf '#!/usr/bin/env bash\nexec bash "%s" "$@"' "$d")
+  _oci_write_entry "$PREFIX/bin/oci" "$expected" 755 || return 1
+  # Los alias son accesorios; se conservan los archivos o symlinks que no sean de oci.
+  for p in warp tor proxy; do
+    expected=$(printf '#!/usr/bin/env bash\nexec bash "%s" --preset %s -- "$@"' "$d" "${p^^}")
+    _oci_write_entry "$PREFIX/bin/opencode-$p" "$expected" 755 || rc=1
+  done
+  [ "$rc" = 0 ] || say warn 'uno o más accesos directos ajenos/modificados se conservaron'
+  return 0
+}
+uninstall_all(){
+  confirm 'Quitar oci y OpenCode? Se conservarán Debian y tus datos/configuración.' || return 0
+  declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet
+  uninstall_modes
+  distro_app_uninstall
+  remove_cmds
+  rm -f "$STATE_DIR/opencode-wrapper.sh" "$STATE_DIR/oci.sh" "$STATE_DIR/modes.sh" "$STATE_DIR/maint.sh" "$STATE_DIR/distro.sh" "$STATE_DIR/distro-guest.sh"
+  cfg_set SETUP_DONE 0
+  say ok 'oci y OpenCode retirados; Debian, configuración y datos conservados'
+}
+status_menu(){
+  local st
+  while :; do
+    reset_items
+    st=$([ -x "$REAL_BIN" ] && echo "instalado $(installed_version 2>/dev/null)" || echo 'no instalado')
+    item 'OpenCode en Debian' "$st" 'Se ejecuta con proot-distro; --install-distro instala o repara.'
+    item 'Distribución Debian' "$(distro_installed && echo instalada || echo ausente)" 'Estado de proot-distro.'
+    item 'WARP guest' "$(warp_engine_desc)" 'Instala los motores disponibles dentro de Debian.'
+    item 'Estado de Debian' '' 'Detalle de rootfs, runtime y enlaces.'
+    item 'Volver' '' ''
     SEL=0; menu Estado; [ "$MRES" -lt 0 ] && return 0
-    case $MRES in 2) warp_install_missing && say ok 'ya esta' || say err fallo; pause;; 5) return 0;; *) pause;; esac; done; }
-warp_engine_desc(){ local d=''; warp_installed && d='warp-plus'; usque_installed && d="${d:+$d + }usque"; printf '%s' "${d:-no}"; }
+    case $MRES in
+      2) distro_install_warp && say ok 'WARP guest instalado' || say err 'WARP no disponible'; pause;;
+      3) distro_status; pause;;
+      4) return 0;;
+      *) pause;;
+    esac
+  done
+}
+warp_engine_desc(){ local d=''; warp_installed && d='WARP guest'; usque_installed && d="${d:+$d + }usque"; printf '%s' "${d:-no}"; }
 warp_install_missing(){ local r=0; warp_installed || { install_warp || r=1; }; usque_installed || { install_usque || r=1; }; return $r; }
 settings_menu(){ local i idx=()
   while :; do reset_items; idx=()
@@ -615,12 +569,14 @@ settings_menu(){ local i idx=()
     load_cfg
     if [ "${SK[i]}" = OC_MODE ] && declare -F modes_apply_default >/dev/null 2>&1; then modes_apply_default || true; fi
   done; }
-support_report(){ local dir="$STATE_DIR/reports" f; mkdir -p "$dir"; f="$dir/support-$(date +%Y%m%d-%H%M%S).txt"
-  { echo "oci $VERSION"; date -Iseconds; uname -a; echo "opencode: $(installed_version)"; echo "interp: $(elf_interp "$REAL_BIN" 2>/dev/null)"
-    echo "warp: $(warp_installed && echo si || echo no)"; echo '--- doctor'; doctor; echo '--- config'; grep -v -i 'token\|password' "$CONF" 2>/dev/null
+support_report(){
+  local dir="$STATE_DIR/reports" f; mkdir -p "$dir"; f="$dir/support-$(date +%Y%m%d-%H%M%S).txt"
+  { echo "oci $VERSION"; date -Iseconds; uname -a; echo "DISTRO_DIST=$DISTRO_DIST"; echo "DISTRO_NAME=$DISTRO_NAME"; echo "OpenCode: $(installed_version 2>/dev/null || echo ausente)"
+    echo '--- Debian'; distro_status; echo '--- doctor'; doctor; echo '--- config'; grep -v -i 'token\|password' "$CONF" 2>/dev/null
     echo '--- log'; if [ "$LOG_MASK_IP" = 1 ]; then tail -n 200 "$LOG" 2>/dev/null | sed -E 's/([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+/\1.x/g'; else tail -n 200 "$LOG" 2>/dev/null; fi
   } | sed -E 's#(://)[^/@ ]+@#\1***@#g; s/(Bearer +)[A-Za-z0-9._~+/=-]{12,}/\1<token>/g' > "$f"
-  chmod 600 "$f"; say ok "informe: $f"; pause; }
+  chmod 600 "$f"; say ok "informe: $f"; pause
+}
 main_menu(){ local folder=$1
   while :; do reset_items
     item 'Nueva IP y abrir' '' 'Rota y abre.'; item 'Abrir opencode' '' 'Ruta actual.'; item 'Cambiar IP' '' 'Solo rota.'; item 'Volver' '' ''
@@ -629,7 +585,7 @@ main_menu(){ local folder=$1
       1) ROUTE_READY=0; run_session "$folder";; 2) rotar && say ok "ruta: $(current_ip)" || say err 'sin ruta.'; pause;; *) return 0;; esac; done; }
 launch(){ ask 'Carpeta' "$PWD" || return 0
   [ -d "$ANSWER" ] || { say err "no es carpeta: $ANSWER"; pause; return 0; }
-  [ -x "$REAL_BIN" ] || { setup_all || { pause; return 0; }; }
+  distro_session_ready || { pause; return 0; }
   case $EGRESS in
     ASK) reset_items; item WARP '' WARP; item TOR '' Tor; item PROXY '' Proxies; item NONE '' Directo
       SEL=0; menu 'Ruta'; case $MRES in 0) EGRESS=WARP;; 1) EGRESS=TOR;; 2) EGRESS=PROXY;; 3) EGRESS=NONE;; *) return 0;; esac;;
@@ -639,8 +595,8 @@ launch(){ ask 'Carpeta' "$PWD" || return 0
 home(){ local st mb
   while :; do reset_items; st=$([ -x "$REAL_BIN" ] && installed_version || echo pendiente)
     mb=''; declare -F md_count >/dev/null 2>&1 && mb="$(modes_badge)"
-    item 'Instalar o actualizar' "$st" 'Descarga, parchea, instala.'
-    item 'Reparar' '' 'Reparcha y regenera.'
+    item 'Instalar / reparar Debian' "$st" 'Instala OpenCode, WARP, Tor y herramientas dentro del guest.'
+    item 'Administrar Debian' '' 'Abrir shell, ejecutar comandos o gestionar el contenedor.'
     item 'Abrir opencode' '' 'Carpeta y ruta.'
     item 'Modos de trabajo' "$mb" 'Hacker, jailbreak, pentest, devops...'
     item 'Mantenimiento' '' 'Copia, restauracion, limpieza, registro.'
@@ -651,15 +607,15 @@ home(){ local st mb
     item 'Desinstalar' '' ''
     item 'Salir' '' ''
     SEL=0; menu "OpenCode Infinite $VERSION" "egress: $EGRESS"
-    case $MRES in 0) setup_all && { say ok "listo $(installed_version)"; pause; };; 1) ob_repair && { modes_self_install; say ok reparado; pause; };;
+    case $MRES in 0) setup_all && { say ok "Debian lista: $(installed_version)"; pause; };; 1) distro_menu;;
       2) launch;; 3) if declare -F modes_menu >/dev/null 2>&1; then modes_menu; else say warn 'modes.sh ausente: reinstala con el instalador'; pause; fi;;
       4) if declare -F maintenance_menu >/dev/null 2>&1; then maintenance_menu; else say warn 'maint.sh ausente: reinstala con el instalador'; pause; fi;;
       5) status_menu;; 6) doctor; pause;; 7) settings_menu;; 8) support_report;; 9) uninstall_all;; *) return 0;; esac
     load_cfg; done; }
-doctor(){ local r=0 m; ob_doctor; r=$?
-  warp_installed && printf '  ok      warp-plus\n' || printf '  aviso   warp-plus ausente (oci --install-warp)\n'
-  usque_installed && printf '  ok      usque (%s)\n' "${USQUE_MODE:-http-proxy}${USQUE_HTTP2:+ http2}" || printf '  aviso   usque ausente (oci --install-usque)\n'
-  for m in tor privoxy gzip; do need_cmd "$m" || printf '  aviso   %s ausente\n' "$m"; done
+doctor(){
+  local r=0 m
+  distro_doctor || r=1
+  for m in WARP TOR PROXY NONE; do method_installed "$m" && printf '  ok      ruta %s disponible en Debian\n' "$m" || { [ "$m" = NONE ] || printf '  aviso   ruta %s no disponible en Debian\n' "$m"; }; done
   if declare -F md_count >/dev/null 2>&1; then printf '  ok      modos: %s/%s instalados%s\n' "$(md_installed_count)" "$(md_count)" "${OC_MODE:+ (por defecto: $OC_MODE)}"
   else printf '  aviso   modos: falta bin/modes.sh\n'; fi
   if declare -F backup_latest >/dev/null 2>&1; then local bk; bk=$(backup_latest 2>/dev/null) || bk=''
@@ -667,48 +623,50 @@ doctor(){ local r=0 m; ob_doctor; r=$?
     else printf '  aviso   sin copias de seguridad (oci --backup)\n'; fi
   else printf '  aviso   falta bin/maint.sh\n'; fi
   if declare -F clean_targets >/dev/null 2>&1; then local cn; cn=$(clean_targets | grep -c . || true); [ "$cn" -gt 0 ] && printf '  aviso   limpieza pendiente: %s elementos (oci --clean)\n' "$cn"; fi
-  return $r; }
+  return "$r"
+}
 print_help(){ cat <<EOF
-oci $VERSION - OpenCode Infinite para Termux (nativo)
+oci $VERSION - OpenCode Infinite para Termux con Debian/proot-distro
 
-  oci                menu
-  oci --install      instala opencode y WARP
-  oci --update       actualiza
-  oci --repair       repara
-  oci --doctor       diagnostico
-  oci --auto         instala si falta y abre sesion
-  oci --new-ip       rota y sale
-  oci --run [args]   opencode aqui
-  oci --modes [SUB]  modos de trabajo: list|install|remove|use|menu
-  oci --backup       copia config, modos y sesion (.tgz)
-  oci --restore [F]  restaura una copia (por defecto la ultima)
-  oci --clean        borra temporales, informes y copias viejas
-  oci --log [N]      ultimas N lineas del registro (40)
-  oci --install-dev  instala/actualiza desde el repo clonado
-  oci --preset NAME  WARP|TOR|PROXY|NONE
-  oci --install-warp instala warp-plus
-  oci --install-usque instala usque (WARP MASQUE)
-  oci --fix-seccomp  instala el shim
-  oci --target VER   version concreta
-  oci --force        reinstala
-  oci --skip-checksum omite la verificacion sha512
-  oci --dry-run      simula sin ejecutar
-  oci --quiet        salida minima
-  oci --status       estado de componentes
-  oci --uninstall    quita todo
-  oci -V             version
+  oci                         menu
+  oci --install               instala o repara Debian y OpenCode
+  oci --install-distro        instala Debian, OpenCode, WARP/Tor y herramientas
+  oci --distro install        igual que --install-distro
+  oci --distro shell          abre una shell en Debian
+  oci --distro run -- CMD     ejecuta un comando dentro de Debian
+  oci --distro tools          instala herramientas de desarrollo en Debian
+  oci --distro status         muestra el estado guest
+  oci --distro reset|remove   acción destructiva (requiere confirmación)
+  oci --update                actualiza OpenCode dentro de Debian
+  oci --repair                repara o instala el guest
+  oci --doctor                diagnóstico del host y del guest
+  oci --auto                  abre sesión; si falta Debian, pide confirmación
+  oci --new-ip                rota la ruta guest y sale
+  oci --run [args]            ejecuta OpenCode dentro de Debian
+  oci --modes [SUB]           modos de trabajo: list|install|remove|use|menu
+  oci --backup / --restore    copia o restaura configuración y datos
+  oci --clean / --log         mantenimiento e informes
+  oci --install-warp          instala WARP dentro de Debian
+  oci --install-usque         instala WARP MASQUE dentro de Debian
+  oci --preset WARP|TOR|PROXY|NONE   fija una ruta guest
+  oci --uninstall [--yes]     quita oci/OpenCode, pero conserva Debian y datos
+  oci -V                      version
+
+La instalación del contenedor es opcional en install.sh: OCI_DISTRO=1 acepta,
+OCI_DISTRO=0 la omite; sin variable se pregunta en una terminal interactiva.
 EOF
 }
 cleanup(){ [ -t 1 ] && printf '%s[?25h%s[0m' "$ESC" "$ESC"; lock_free; [ "${ROUTE_OWNED:-0}" = 1 ] || return 0
   tor_stop 2>/dev/null || true; warp_stop 2>/dev/null || true; }
 trap cleanup EXIT
 if [ -z "${OCI_NO_MAIN:-}" ]; then
-  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""; ACTION=""; MODES=""; MA=(); RESTORE=""; LOGN=""; DEVMODE=0
+  OPT_QUIET=0; OPT_AUTO=0; OPT_YES=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""; ACTION=""; MODES=""; MA=(); RESTORE=""; LOGN=""; DEVMODE=0; DISTRO_ARGS=()
   while [ $# -gt 0 ]; do case $1 in
     -h|--help) print_help; exit 0;; -V|--version) echo "$VERSION"; exit 0;;
     --auto) OPT_AUTO=1;; --quiet) OPT_QUIET=1;; --dry-run) DRY=1;; --force) FORCE=1;; --skip-checksum) SKIP_SUM=1;;
-    --new-ip) NEWIP=1;; --target) TARGET_VER=${2:-}; shift;;
-    --install|--update|--repair|--doctor|--install-warp|--install-usque|--fix-seccomp|--uninstall|--status) ACTION=$1;;
+    --new-ip) NEWIP=1;; --target) TARGET_VER=${2:-}; shift;; --yes|-y) OPT_YES=1;;
+    --install|--install-distro|--update|--repair|--doctor|--install-warp|--install-usque|--uninstall|--status) ACTION=$1;;
+    --distro) ACTION=--distro; shift; DISTRO_ARGS+=("${@}"); break;;
     --modes) shift; MODES=1; while [ $# -gt 0 ]; do case $1 in -*) break;; *) MA+=("$1"); shift;; esac; done; break;;
     --backup) ACTION=--backup;;
     --restore) shift; if [ $# -gt 0 ]; then case $1 in -*) ;; *) RESTORE=$1; shift;; esac; fi; ACTION=--restore;;
@@ -721,8 +679,11 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
   case $ACTION in
     --install) [ "$DEVMODE" = 1 ] && dev_pull
       setup_all && { say ok listo; exit 0; }; exit 1;;
-    --update) ob_update && { cfg_set SETUP_DONE 1; modes_self_install; maint_self_install; write_cmd; exit 0; }; exit 1;;
-    --repair) ob_repair && { modes_self_install; maint_self_install; }; exit $?;; --doctor) doctor; exit $?;;
+    --install-distro) ensure_deps && distro_install && { modes_self_install; maint_self_install; write_cmd; exit 0; }; exit 1;;
+    --update) distro_update_opencode "${TARGET_VER:-latest}" && { cfg_set SETUP_DONE 1; modes_self_install; maint_self_install; write_cmd; exit 0; }; exit 1;;
+    --repair) distro_repair && { modes_self_install; maint_self_install; write_cmd; }; exit $?;;
+    --doctor) doctor; exit $?;;
+    --distro) distro_cli "${DISTRO_ARGS[@]}"; exit $?;;
     --backup) have_maint || { say err 'falta bin/maint.sh; reinstala con el instalador'; exit 1; }
       f=$(backup_create) && { say ok "copia: $f"; exit 0; } || { say err 'no se pudo crear la copia'; exit 1; };;
     --restore) have_maint || { say err 'falta bin/maint.sh; reinstala con el instalador'; exit 1; }
@@ -732,20 +693,31 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     --log) have_maint || { say err 'falta bin/maint.sh; reinstala con el instalador'; exit 1; }
       log_show "${LOGN:-40}"; exit 0;;
     --install-warp) install_warp && { say ok instalado; exit 0; }; say err "warp-plus no instalado: ${WARP_FETCH_ERR:-fallo}"; exit 1;;
-    --install-usque) install_usque && { say ok instalado; exit 0; }; say err "usque no instalado: ${WARP_FETCH_ERR:-fallo}"; exit 1;;
-    --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
-    --uninstall) declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci" "$PREFIX/bin/opencode-warp" "$PREFIX/bin/opencode-tor" "$PREFIX/bin/opencode-proxy"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
+    --install-usque) distro_install_usque && { say ok 'usque instalado dentro de Debian'; exit 0; }; say err 'usque no instalado dentro de Debian'; exit 1;;
+    --uninstall)
+      if [ "$OPT_YES" != 1 ]; then
+        [ -t 0 ] && confirm 'Quitar oci y OpenCode? Se conservarán Debian y tus datos/configuración.' || {
+          say warn 'desinstalación cancelada; usa oci --uninstall --yes para confirmar sin interacción'
+          exit 2
+        }
+      fi
+      declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet
+      uninstall_modes; distro_app_uninstall; remove_cmds
+      cfg_set SETUP_DONE 0
+      rm -f "$STATE_DIR/opencode-wrapper.sh" "$STATE_DIR/oci.sh" "$STATE_DIR/modes.sh" "$STATE_DIR/maint.sh" "$STATE_DIR/distro.sh" "$STATE_DIR/distro-guest.sh"
+      say ok 'oci retirado; Debian y datos conservados'; exit 0;;
     --status) status_menu; exit 0;; esac
   if [ -n "$MODES" ]; then have_modes || { say err 'falta bin/modes.sh; reinstala con el instalador'; exit 1; }
     if [ ${#MA[@]} -eq 0 ]; then modes_cli menu; else modes_cli "${MA[@]}"; fi; exit $?; fi
   SEL=0; MRES=0; ROUTE_READY=0
   if [ -n "$PRESET" ]; then EGRESS=${PRESET^^}; case $EGRESS in WARP|TOR|PROXY|NONE) ;; *) exit 2;; esac
-    [ -x "$REAL_BIN" ] || setup_all; egress_up || { say err "$EGRESS no levanto${EGRESS_ERR:+: $EGRESS_ERR}."; exit 1; }; ROUTE_READY=1
+    distro_session_ready || exit 1
+    egress_up || { say err "$EGRESS no levanto${EGRESS_ERR:+: $EGRESS_ERR}."; exit 1; }; ROUTE_READY=1
     run_session "$PWD" "${RA[@]}"; exit $?; fi
-  if [ "$RUN" = 1 ]; then [ -x "$REAL_BIN" ] || setup_all
+  if [ "$RUN" = 1 ]; then distro_session_ready || exit 1
     [ "$NEWIP" = 1 ] && { egress_new || exit 1; ROUTE_READY=1; }
     run_session "$PWD" "${RA[@]}"; exit $?; fi
-  if [ "$OPT_AUTO" = 1 ]; then [ -x "$REAL_BIN" ] || setup_all || exit 1
+  if [ "$OPT_AUTO" = 1 ]; then distro_session_ready || exit 1
     ROUTE_READY=0; egress_auto WARP TOR PROXY NONE && ROUTE_READY=1
     [ "$ROUTE_READY" = 1 ] || { say err 'sin ruta.'; exit 1; }
     folder=$(cat "$LAST_FOLDER" 2>/dev/null); [ -d "${folder:-}" ] || folder=$HOME

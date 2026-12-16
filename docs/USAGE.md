@@ -1,171 +1,187 @@
 # Uso
 
-`oci` abre el menú: instalar o actualizar, reparar, abrir opencode, **modos de trabajo**,
-**mantenimiento**, estado, diagnóstico, ajustes, informe, desinstalar.
+`oci` abre el menú interactivo: instalar/reparar Debian, administrar el guest, abrir OpenCode,
+modos, mantenimiento, estado, diagnóstico, ajustes e informes.
 
-Las operaciones largas (`--install`, `--update`, `--repair`, `--install-warp` y las mismas
-desde el menú) muestran spinner, barra de descarga con velocidad y tiempo restante, y mensajes
-`✔`/`✗`. Sin terminal o con `OCI_NO_ANIM=1` se degrada a texto plano; `OCUI_COLOR=off` quita el
-color y `OCI_ASCII=1` evita unicode.
+## Instalación opcional de Debian
 
-## Al agotarse el cupo
+El CLI y sus ajustes viven en Termux. Debian se instala solo cuando lo confirmas durante
+`install.sh` o cuando ejecutas explícitamente:
 
-1. El vigilante clasifica la línea del log.
-2. Cupo → cierra opencode, rota la IP, valida la ruta.
-3. Prueba en sesión temporal, la borra.
-4. Si responde, reanuda; si no, rota otra vez.
+```bash
+oci --install-distro
+oci --distro install
+```
 
-`429` pregunta, salvo en `--auto`.
+`OCI_DISTRO=1 bash install.sh` acepta la instalación durante el flujo; `OCI_DISTRO=0` la
+omite. Sin variable, el instalador pregunta y responde no por defecto. Si después ejecutas
+`oci --run` o `oci --auto` sin Debian, en una terminal se solicita confirmación; en una
+invocación no interactiva el comando no instala el guest en silencio y muestra cómo hacerlo.
 
-## Rutas
+## Ejecutar comandos y administrar Debian
 
-`AUTO` (por defecto) prueba `WARP`, `TOR`, `PROXY` y cae a `NONE`; `ASK` pregunta en cada
-sesión. Cada ruta que levanta guarda su tiempo en `~/.config/opencode-infinite/method_<RUTA>.ms`
-y, desde 2.5.0, `AUTO` empieza la cadena por **la ruta más rápida medida** (`auto_pick`, tomado
-del lanzador Linux) y sigue con las demás en orden `WARP`, `TOR`, `PROXY`, `NONE`. Sin medidas
-todavía, el orden es el de siempre. `WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siempre gastadas),
-`PROXY` (caduca), `NONE` (no rota). Tras 6 proxies quemados pasa solo a WARP.
+```bash
+oci --distro status                 # estado del rootfs, runtime y enlaces
+oci --distro shell                  # abrir shell Debian
+oci --distro run -- uname -a        # comando dentro del guest
+oci --distro run -- python3 --version
+oci --distro tools                  # instalar herramientas de desarrollo
+oci --repair                        # reparar runtime/OpenCode
+oci --update                        # actualizar OpenCode dentro de Debian
+```
 
-## Protecciones
+La carpeta desde la que se ejecuta un comando se monta en el guest. El home compartido de
+Termux aparece como `/root`; los proyectos bajo ese home se usan directamente y los proyectos
+fuera de él se montan como `/workspace`. OpenCode y cualquier herramienta de desarrollo se
+ejecutan dentro de Debian, incluso con la ruta directa `NONE`.
 
-`ROTATE_STOP_COUNT` rotaciones en `WATCH_STOP_MIN` minutos paran el ciclo. IP repetida:
-reintenta y se rinde. TLS roto: descarta. `auth.json`: copia y restaura. Caída: 2 reintentos
-(después se rinde). Actualización fallida: rollback del binario y de la versión.
+`oci --distro reset` borra y vuelve a crear el guest. `oci --distro remove` elimina por
+completo el rootfs. Ambas acciones solicitan confirmación; usa `--yes` solo cuando confirmes
+explícitamente la operación:
 
-Si una rotación falla, el mensaje incluye el motivo: error de `warp-plus` (429, `context
-deadline exceeded`, `connection test failed`), caída de TOR (`tor se cerro`, `tor sin
-bootstrap en Ns`), puente privoxy, trace sin `warp=on`, gateway, o lista de proxies vacía /
-sin respuesta. Un `429` de Cloudflare y un TOR que no arranca cortan la ronda al primer
-intento (espera ~15 min en el 429); WARP que no completa el túnel avisa al final de que la red
-puede bloquear UDP.
+```bash
+oci --distro remove --yes
+```
 
-Cuando `AUTO` prueba rutas al abrir sesión (`Probando ruta …`), PROXY muestra el avance
-(`probando proxies: 5/25`) y, si la lista no da nada, el sondeo se limita a ~30 s y no repite
-ronda: pasa de inmediato a la siguiente ruta. Si ninguna ruta con túnel levanta, se avisa y
-se sigue con conexión directa (`NONE`).
+La desinstalación normal de oci no llama a `proot-distro remove` y conserva Debian.
 
-## Ajustes útiles
+## Abrir OpenCode
 
-`PROBE` (gasta cupo), `TARGET_COUNTRY`, `AUTO_ROTATE`, `ROTATE_STOP_COUNT`, `WATCH`.
+```bash
+oci --run [argumentos]          # ejecutar OpenCode en la carpeta actual
+oci --auto                  # elegir ruta disponible y abrir
+oci --preset WARP --run          # fijar WARP para esta sesión
+oci --new-ip                     # cambiar ruta y salir
+```
 
-Del lanzador Linux (`linux-0.4.9`), portados en 2.5.0 con lo que sí existe en Termux:
+`oci --run -- ARGUMENTOS` reenvía argumentos al modo de ejecución. Para el menú se requiere
+una terminal; `--run`, `--auto` y `--new-ip` son las alternativas para automatización. Si
+Debian no está instalada, usa `oci --install-distro` primero o confirma el aviso interactivo.
 
-- `WARP_EXTRA`: opciones extra para `warp-plus`. Se aceptan `--scan` (escanea endpoints),
-  `--gool` (WARP dentro de WARP) y `--cfon --country XX` (salida por Psiphon en ese país).
-  Cualquier otra cosa se ignora.
-- `WARP_WAIT`: segundos esperando el puerto SOCKS de `warp-plus` (20 por defecto).
-- `PROXY_LIST_MIN_BYTES`: rechaza listas descargadas más cortas que eso (20 bytes; 0 = no).
-- `PROXY_API_CHECK` / `PROXY_API_CHECK_URL`: el proxy debe alcanzar también la API de
-  opencode (`https://api.opencode.ai/`) antes de aceptarlo.
-- `PROXY_ROT_MAX`: proxies quemados en una cacería antes de ofrecer pasar a `TOR` (pregunta;
-  en `--auto` no pregunta y, si hay WARP, pasa a WARP como siempre).
-- `OC_OTHER_WINDOW`: si otra ventana de `oci` tiene opencode abierto: `OPEN` (abrir igual),
-  `CLOSE` (cerrar la de la otra ventana) o `ASK` (preguntar; en `--auto` abre igual). El
-  candado es `~/.config/opencode-infinite/session.lock` (`pid` + hora de arranque).
-- La prueba por IP (`probe_ip`) usa `--standalone` si tu build de opencode lo acepta, para que
-  el servidor compartido no ignore el proxy.
-- Tras abrir sesión, `oci` crea los accesos directos `opencode-warp`, `opencode-tor` y
-  `opencode-proxy` en `$PREFIX/bin`: abren opencode aquí mismo con esa ruta fija
-  (equivalente a `oci --preset WARP|TOR|PROXY`).
+## Rutas de salida
 
-`warp-cli`, `warp-svc`, `systemctl` y `sudo` del script Linux **no existen en Termux** y no se
-portaron: WARP corre en espacio de usuario, sin root, con dos motores intercambiables (2.6.0):
+`AUTO` (predeterminado) prueba WARP, Tor y proxies y, si no queda ningún túnel usable, ofrece
+conexión directa `NONE`. `ASK` permite elegir la ruta. Las mediciones de rutas se guardan en
+`~/.config/opencode-infinite/method_<RUTA>.ms`; `AUTO` puede empezar por la ruta previamente
+medida como más rápida. `NONE` no significa OpenCode nativo: el proceso sigue dentro de
+Debian.
 
-- `warp-plus` (WireGuard/UDP): el de siempre. `oci --install-warp`.
-- `usque` (Cloudflare MASQUE, MIT, `github.com/Diniboy1123/usque`): `oci --install-usque`
-  (resuelve el asset exacto `usque_<versión>_<plataforma>.zip` desde la API de GitHub; si no,
-  usa la versión fijada y luego la URL corta).
-  Expone WARP como proxy HTTP en `WARP_PORT`. Con `USQUE_HTTP2=1` (por defecto) va por
-  **TCP 443** (`http-proxy --http2`), así que funciona cuando la red bloquea UDP y
-  `warp-plus` no completa el túnel. Con `USQUE_HTTP2=0` usa QUIC/UDP; `USQUE_MODE=l4-http-proxy`
-  es la variante ligera (solo TCP, también UDP).
-- `WARP_MODE=auto` (por defecto): intenta `warp-plus` y, si falla, prueba `usque`; `warp-plus`
-  o `usque` fuerzan uno solo. Rotar con `usque` borra `~/.config/opencode-infinite/usque.json`
-  (nuevo registro MASQUE).
+- **WARP:** el runtime guest busca el cliente Cloudflare o un motor compatible. `warp-plus`
+  usa WireGuard/UDP. `usque` expone un proxy HTTP; en el modo `http-proxy` (predeterminado),
+  `USQUE_HTTP2=1` usa MASQUE sobre HTTP/2/TCP 443 en vez de HTTP/3/QUIC. El modo
+  `l4-http-proxy` también es HTTP, pero usa HTTP/3/QUIC y no admite ese ajuste. `WARP_MODE=auto`
+  prueba el cliente Cloudflare, `warp-plus` y `usque` en ese orden cuando están instalados;
+  `warp-plus` o `usque` fuerzan una opción. `oci --install-warp` instala el motor seleccionado
+  y `oci --install-usque` instala explícitamente el motor MASQUE.
+- **TOR:** Tor y Privoxy corren dentro de Debian. Tor puede tardar en completar el bootstrap.
+- **PROXY:** el runtime guest descarga o lee `PROXY_LIST_URL`, selecciona endpoints y los
+  prueba desde Debian antes de usarlos.
+- **NONE:** conexión directa desde el guest. No instala ni ejecuta un binario en Termux.
 
-Patrones en `~/.config/opencode-infinite/patterns.conf`: `rotate=`, `ask=`, `noop=`, `tls=`.
-Si un patrón no compila, se usa el de defecto y se anota en el log.
+El controlador valida trace/gateway desde Debian para que las comprobaciones midan la misma
+ruta de red que usa OpenCode. Los puertos de proxy son locales al guest. `warp-cli` y
+`warp-plus` exponen SOCKS5 en `WARP_PORT` (por defecto 8086) y Privoxy lo presenta como HTTP
+en `WARP_HTTP_PORT` (8119); `usque` ofrece HTTP directamente en `WARP_HTTP_PORT`. Esa URL
+HTTP es la que se valida y se entrega a OpenCode.
 
-Fuera de una terminal interactiva, el menú no se abre: usa `--auto`, `--run`, `--new-ip` o `--preset`.
+## Ajustes de conexión
+
+Los ajustes se editan desde **Ajustes** o en `~/.config/opencode-infinite/config.env`.
+Los cambios específicos del runtime guest se pasan como variables `--env` allowlisted:
+
+- `WARP_MODE`, `WARP_PORT`, `WARP_HTTP_PORT`, `WARP_WAIT`, `WARP_EXTRA`.
+- `USQUE_MODE`, `USQUE_HTTP2`, `WARP_ENGINE`.
+- `TOR_SOCKS_PORT`, `TOR_HTTP_PORT`, `TOR_BOOTSTRAP_WAIT`.
+- `PROXY_LIST_URL`, `PROXY_LIST_MIN_BYTES`, `PROXY_TRY_MAX`, `PROXY_PROBE_TIMEOUT`,
+  `PROXY_API_CHECK` y `PROXY_API_CHECK_URL`.
+
+`WARP_EXTRA` acepta las opciones conocidas `--scan`, `--gool`, `--cfon` y `--country XX`; las
+opciones desconocidas se ignoran. `WARP_WAIT` regula el tiempo de espera del motor. La
+configuración de claves de proveedor (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
+`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY` y `GROQ_API_KEY`) se puede heredar
+por sesión; otras variables de entorno no se copian indiscriminadamente.
+
+Los patrones del vigilante están en `~/.config/opencode-infinite/patterns.conf` (`rotate=`,
+`ask=`, `noop=` y `tls=`). Si un patrón no compila, se usa el valor predeterminado y se anota
+en el log.
+
+## Vigilante, rotación y sesión
+
+Cuando OpenCode informa un límite, el vigilante clasifica el log, detiene la sesión si hace
+falta, rota la ruta y prueba el gateway antes de reanudar la conversación. `429` puede pedir
+confirmación, excepto en modo automático. `AUTO_ROTATE`, `ROTATE_TRIES_MAX`, `ROTATE_COOLDOWN`,
+`ROTATE_STOP_COUNT` y `WATCH_STOP_MIN` controlan los intentos y la protección anti-bucle.
+
+`PROBE` ejecuta una prueba breve de salida antes de reanudar (consume solicitudes del
+proveedor). `TARGET_COUNTRY` y `TARGET_PREFIX` limitan la búsqueda de direcciones. TLS roto,
+una IP repetida y un gateway inaccesible no se consideran una ruta válida.
+
+`OC_OTHER_WINDOW` controla otra sesión oci abierta: `OPEN`, `CLOSE` o `ASK`. Los accesos
+`opencode-warp`, `opencode-tor` y `opencode-proxy`, si no existen ya como archivos o symlinks
+ajenos, son atajos host a las rutas respectivas.
 
 ## Modos de trabajo
 
-opencode trae dos agentes primarios: `build` y `plan`. `oci` añade nueve agentes propios
-que aparecen en la TUI, seleccionables con **Shift+Tab** (o `Ctrl+X` y luego `a`):
+OpenCode incluye agentes `build` y `plan`. oci añade nueve agentes primarios seleccionables
+con **Shift+Tab** (o `Ctrl+X` y luego `a`):
 
 | modo | para qué | permisos |
 | --- | --- | --- |
-| `hacker` | auditoría ofensiva de tu código y tu dispositivo: hallazgos, PoC y arreglo | shell allow, edit ask |
-| `pentest` | pentesting y retos CTF en laboratorios autorizados, con writeup | shell allow, edit ask |
-| `jailbreak` | jailbreak y modding de Android: bootloader, Magisk, ADB, ROMs, recuperación | shell allow, edit ask |
+| `hacker` | auditoría de código propio, hallazgos y arreglos | shell allow, edit ask |
+| `pentest` | laboratorios autorizados y retos CTF | shell allow, edit ask |
+| `jailbreak` | análisis de Android, bootloader y recuperación | shell allow, edit ask |
 | `reversing` | ingeniería inversa de ELF, firmware y protocolos | shell allow, edit ask |
-| `debug` | depuración metódica: reproducir, causa raíz, arreglo mínimo y prueba | shell allow, edit allow |
-| `devops` | sysadmin y scripts de shell para Termux y Linux ligero | shell allow, edit allow |
-| `review` | revisión de código en solo lectura, hallazgos por gravedad | shell ask, edit deny |
-| `docs` | README, guías y ejemplos verificables | shell ask, edit allow |
-| `teacher` | explicaciones paso a paso con preguntas de comprobación | shell ask, edit deny |
+| `debug` | reproducir, encontrar causa raíz, arreglar y probar | shell allow, edit allow |
+| `devops` | administración y scripts de shell | shell allow, edit allow |
+| `review` | revisión de código de solo lectura | shell ask, edit deny |
+| `docs` | documentación y ejemplos verificables | shell ask, edit allow |
+| `teacher` | explicaciones con preguntas de comprobación | shell ask, edit deny |
 
-Cada modo es un archivo Markdown en `~/.config/opencode/agents/<modo>.md` (respetando
-`XDG_CONFIG_HOME` u `OPENCODE_CONFIG_DIR`) con frontmatter de agente v2 (`description`,
-`mode: primary`, `color`, `permissions`) y el rol como cuerpo. `opencode` los carga en
-caliente: no hace falta reiniciar nada; al añadir o quitar un archivo la TUI se entera sola.
+Cada modo se instala como Markdown en el directorio de agentes de OpenCode y lleva la marca
+`# oci-mode:`. Un archivo sin esa marca no se sobrescribe ni se borra.
 
 ```bash
-oci --modes               # menú interactivo: instalar/quitar/modo por defecto
-oci --modes list          # qué modos hay y cuáles están instalados
-oci --modes install all   # instala los 9 agentes
+oci --modes               # menú de modos
+oci --modes list          # catálogo y estado
+oci --modes install all   # instala los nueve
 oci --modes install hacker pentest
 oci --modes remove hacker
-oci --modes remove all    # borra solo los agentes generados por oci
-oci --modes use hacker    # modo por defecto: opencode abre en hacker
-oci --modes use none      # vuelve al agente build
+oci --modes remove all    # solo elimina los generados por oci
+oci --modes use hacker    # agente predeterminado
+oci --modes use none      # vuelve a build
 ```
 
-`oci --install` instala los modos automáticamente; `oci` → **Modos de trabajo** los gestiona
-desde el menú (la línea del menú muestra `instalados/9 [modo por defecto]`). El **modo por
-defecto** se guarda en `OC_MODE` y se aplica con
-`opencode service set env OPENCODE_CONFIG_CONTENT '{"default_agent":"<modo>"}'`; si esa
-variable ya tiene otro valor, `oci` no la toca y el modo queda disponible solo para la TUI.
-Un archivo que oci no generó (sin la marca `# oci-mode:`) nunca se sobrescribe ni se borra.
-Desde un proyecto también puedes poner agentes propios en `.opencode/agents/<id>.md`.
+El modo predeterminado se guarda en `OC_MODE` y se aplica mediante
+`OPENCODE_CONFIG_CONTENT`. Si el usuario ya definió esa variable en OpenCode, oci no
+sobrescribe una configuración ajena. Los modos son roles para uso legítimo y autorizado.
 
-Los modos son roles legítimos: `hacker`, `pentest` y `jailbreak` trabajan sobre lo tuyo o
-sobre laboratorios autorizados y piden confirmación antes de pasos irreversibles.
-
-## Mantenimiento
-
-Copia de seguridad, restauración, limpieza y registro:
+## Copias y mantenimiento
 
 ```bash
-oci --backup            # crea una copia .tgz (config, patrones, agentes y sesión)
-oci --restore           # restaura la última copia (pide confirmación)
-oci --restore ARCHIVO   # restaura una copia concreta
-oci --clean             # borra temporales, banderas viejas, informes y copias sobrantes
-oci --clean --dry-run   # muestra qué borraría sin tocar nada
-oci --log [N]           # últimas N líneas del registro (40 por defecto)
+oci --backup            # crear copia .tgz
+oci --restore           # restaurar la última; pide confirmación
+oci --restore ARCHIVO   # restaurar una copia concreta
+oci --clean             # limpiar temporales y rotar informes/copias sobrantes
+oci --clean --dry-run   # mostrar sin borrar
+oci --log [N]           # últimas N líneas (40 por defecto)
 ```
 
-Las copias van a `~/.local/share/oci/backups/oci-backup-AAAA00DD-HHMMSS.tgz` (permisos `600`)
-y se conservan las últimas `BACKUP_KEEP` (5 por defecto, ajustable en `Ajustes` o en
-`config.env`). Incluyen `config.env`, `patterns.conf`, los agentes de `oci` instalados y la
-última copia de `auth.json`; `--restore` valida el archivo (rechaza rutas `..` o archivos que
-no sean copias de oci) y no pisa `auth.json` si ha cambiado desde la copia.
+Las copias se guardan en `~/.local/share/oci/backups/` con permisos `600` y retienen las
+últimas `BACKUP_KEEP` (5 por defecto). Incluyen `config.env`, patrones, agentes generados por
+oci y la copia de `auth.json`; la restauración valida el manifiesto y las rutas, y no pisa un
+`auth.json` que haya cambiado desde la copia.
 
-`--clean` solo borra cosas de oci: `*.tmp`, `warp.zip`/`warp.x`, `resume.out/err`, banderas,
-temporales de `TMPDIR`, informes antiguos (conserva 5) y copias fuera de la rotación; nunca
-toca `config.env`, tus agentes propios ni el `auth.json` activo. Tampoco borra el directorio
-desde el que se ejecuta (ni sus padres) ni el árbol `oci-install.*` de un instalador que sigue
-en marcha (`install.sh` deja un `.oci.pid` dentro).
+`--clean` borra solo temporales y datos fuera de la rotación; conserva configuración, agentes
+propios, credenciales, el workspace y el rootfs Debian. La desinstalación normal también
+conserva las copias y los datos del guest.
 
-`--install` hace una copia antes de actualizar y `--uninstall` también. El menú
-**Mantenimiento** ofrece lo mismo de forma interactiva.
+## Actualizar desde un repositorio clonado
 
-### Instalar desde el repositorio clonado
-
-Si editas o clonas el repositorio en el teléfono:
+Si editas o clonas el repositorio en Termux:
 
 ```bash
-bash bin/oci.sh --install-dev   # copia motor, modos y mantenimiento al estado de oci
+bash bin/oci.sh --install-dev
 ```
 
-Guarda el motor anterior como `oci.sh.bak` y aplica el cambio sin tocar opencode ni la config.
+Este comando actualiza el controlador y los módulos desde el árbol del repo y prepara/repara
+Debian. El runtime guest es `bin/distro-guest.sh`; el controlador host es `bin/distro.sh`.

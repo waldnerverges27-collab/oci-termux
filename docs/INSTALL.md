@@ -1,7 +1,17 @@
 # Instalación
 
-Requiere Termux de F-Droid o GitHub, arm64 preferente, ~300 MB libres y red (el instalador
-avisa con menos de 220 MB; entre 220 y 320 MB descarga en streaming sin verificar sha512).
+## Requisitos
+
+- Termux de F-Droid o GitHub, con `pkg` funcional.
+- Arquitectura Android arm64 o x86_64.
+- Espacio libre suficiente para el rootfs Debian, Node.js/OpenCode y las herramientas. El
+  perfil completo requiere bastante más que los paquetes mínimos de Termux; revisa el espacio
+  disponible antes de aceptar la descarga.
+- Acceso a los repositorios de Termux, Debian, npm y a las fuentes de los motores opcionales.
+
+El host instala `curl`, `proot`, `proot-distro`, `tar`, `coreutils` y `gzip` cuando hace falta.
+OpenCode, WARP, Tor, proxies y las herramientas de desarrollo se preparan dentro de Debian;
+no se descarga un ejecutable OpenCode para Bionic ni se modifica ningún ELF.
 
 ## Comando único
 
@@ -15,73 +25,107 @@ Si ya tienes el repositorio:
 bash install.sh
 ```
 
-Todo automático: paquetes, glibc, opencode parcheado, WARP, lanzador, docs y autoprueba.
-Después: `oci` → carpeta → WARP → login dentro de opencode.
+El flujo configura Termux, instala los archivos, solicita una decisión para Debian, copia la
+documentación y ejecuta las autopruebas. Debian es opcional: si la omites, el resto del
+controlador queda instalado y puedes instalar el guest más tarde.
 
-`opencode upgrade` está interceptado; usa `oci --update`.
+## Elegir si instalar Debian
 
-## Qué se ve en pantalla
+Sin variable, el instalador pregunta en una terminal y la respuesta predeterminada es no. En
+una ejecución sin terminal, omite la instalación:
 
-```
-  oci 2.2.0 - instalador
-  automatico para Termux: paquetes, glibc, opencode, WARP, docs y autoprueba
-  ────────────────────────────────────────────
-
-  ▸ [4/6] opencode y WARP
-     la descarga de opencode ronda los 130 MB; se muestra una barra de progreso
-     opencode 2.5.1 [██████████████░░░░░░░░░░]  61%  78.0 MB/127.4 MB  12.1 MB/s  falta 0:04
-     ✔ verificando sha512
-     ✔ extrayendo opencode
-     ✔ parcheando PT_INTERP
-     ✔ probando arranque
+```bash
+OCI_DISTRO=1 bash install.sh   # aceptar Debian sin volver a preguntar
+OCI_DISTRO=0 bash install.sh   # omitir Debian explícitamente
+oci --install-distro           # instalarla después, bajo tu decisión
 ```
 
-Cada paso lleva contador `[n/6]` y su tiempo. Los pasos 1, 2, 4 y 5 fallan con mensaje claro y
-lista de fallos al final; el resumen final separa **fallos** de **avisos** y dice el siguiente paso.
-La misma barra y los mismos spinners se usan dentro de `oci --install`, `oci --update` y
-`oci --install-warp`.
+`OCI_DISTRO` solo acepta `1` o `0`; cualquier otro valor detiene el instalador. El contenedor
+se crea como Debian con `proot-distro`. El perfil `full` es el predeterminado; puede cambiarse
+desde los ajustes del CLI. El perfil `minimal` reduce las herramientas adicionales y se puede
+completar más tarde con `oci --distro tools`. La preparación del guest instala Node.js 20 o
+posterior y OpenCode desde npm. WARP es opcional; si no queda disponible, Tor y proxies siguen
+siendo rutas posibles.
 
-Sin terminal interactiva (por ejemplo salida a un archivo) usa texto plano: `[1/6]`, `ok`/`FALLA`,
-sin colores ni animación.
+Si la instalación opcional falla, se conserva el rootfs parcial para reparación. Revisa el
+registro indicado por el instalador y ejecuta `oci --install-distro` o `oci --repair` cuando
+la red o el espacio estén disponibles.
 
-## Opciones y variables
+## Variables del instalador
 
 | Variable | Para qué | Defecto |
 | --- | --- | --- |
-| `OCI_REF` | rama, etiqueta o commit a instalar (arranque remoto) | `main` |
-| `OCI_REPO` | otro repositorio `owner/repo` | `waldnerverges27-collab/oci-termux` |
-| `OCI_TARGET` | versión concreta de opencode | la última |
-| `OCI_FORCE=1` | reinstala opencode aunque ya exista | `0` |
-| `OCI_ALLOW_NONTERMUX=1` | permite probar fuera de Termux | `0` |
+| `OCI_REF` | rama, etiqueta o commit (inicio remoto) | `main` |
+| `OCI_REPO` | repositorio `owner/repo` alternativo | `waldnerverges27-collab/oci-termux` |
+| `OCI_TARGET` | versión de OpenCode que se instalará en Debian | `latest` |
+| `OCI_FORCE=1` | solicita reinstalar/actualizar OpenCode en el guest | `0` |
+| `OCI_DISTRO=1\|0` | aceptar u omitir la instalación de Debian | pregunta |
+| `OCI_ALLOW_NONTERMUX=1` | permite pruebas fuera de Termux; no es el entorno soportado | `0` |
 | `OCUI_COLOR` | `auto`, `on` u `off` | `auto` |
-| `OCI_ASCII=1` | sin unicode (solo ASCII) | `0` |
-| `OCI_NO_ANIM=1` | sin spinner ni barra animada | `0` |
+| `OCI_ASCII=1` | usa solo ASCII | `0` |
+| `OCI_NO_ANIM=1` | desactiva spinners y animación | `0` |
 
 Ejemplos:
 
 ```bash
-# una rama o etiqueta concreta
-OCI_REF=arena/484acb56-oci-termux bash install.sh
-curl -fsSL https://raw.githubusercontent.com/waldnerverges27-collab/oci-termux/main/install.sh | OCI_REF=v2.2.0 bash
+# elegir rama y aceptar la distro
+OCI_REF=main OCI_DISTRO=1 bash install.sh
 
-# sin animación (registro limpio)
-curl -fsSL .../install.sh | OCI_NO_ANIM=1 OCUI_COLOR=off bash
+# instalar el controlador pero dejar Debian para más tarde
+OCI_DISTRO=0 bash install.sh
 
-# reinstalar opencode a una versión concreta
-OCI_FORCE=1 OCI_TARGET=2.5.1 bash install.sh
+# fijar una versión de OpenCode y aceptar Debian
+OCI_TARGET=1.2.3 OCI_DISTRO=1 bash install.sh
+
+# sin animación
+OCI_NO_ANIM=1 OCUI_COLOR=off bash install.sh
 
 # ayuda
 bash install.sh --help
 ```
 
-`install.sh` también se puede ejecutar **sin red hacia GitHub** si ya tienes el repositorio:
-en ese caso usa el árbol local directamente.
+`install.sh` usa el árbol local si está junto al repositorio. En modo remoto descarga el
+archivo fuente y valida que incluya los módulos del host y guest de Debian.
+
+## Después de instalar
+
+Si Debian quedó instalada, abre `oci` y elige una carpeta; el proyecto se monta dentro del
+guest. También puedes abrir una shell con `oci --distro shell`. Si la omitiste:
+
+```bash
+oci --install-distro
+oci --distro status
+```
+
+Para habilitar las herramientas completas después de instalar un perfil mínimo:
+
+```bash
+oci --distro tools
+```
+
+## Desinstalar
+
+La desinstalación normal quita oci y OpenCode, pero conserva Debian y los datos del usuario:
+
+```bash
+oci --uninstall             # pide confirmación en una terminal
+oci --uninstall --yes       # confirmación explícita para automatización
+bash uninstall.sh           # también pregunta
+bash uninstall.sh --yes     # automatizar conscientemente
+```
+
+Para borrar el rootfs completo —incluidos los archivos que solo existan dentro de Debian— usa
+`oci --distro remove`; también pide confirmación y acepta `--yes`. `oci --uninstall` no borra el
+contenedor.
 
 ## Si algo falla
 
-- El resumen final lista los fallos y los avisos por separado.
-- `pkg` sin red: el paso 2 lo dice y sigue; los paquetes que falten se ven al final.
-- `opencode` no arranca: `oci --repair` o `OCI_FORCE=1 bash install.sh`.
-- Espacio: con menos de 220 MB se detiene antes de descargar; con 220–320 MB usa streaming sin
-  verificar sha512.
-- Diagnóstico completo: `oci --doctor`.
+- **Falta `proot-distro`:** ejecuta `pkg install proot proot-distro` y vuelve a probar.
+- **No se instaló Debian:** usa `OCI_DISTRO=1 bash install.sh` o `oci --install-distro`.
+- **Falla `apt-get`, Node.js o npm:** comprueba conectividad y espacio; consulta el registro
+del guest indicado por `oci --distro status` o `oci --doctor`.
+- **OpenCode no inicia:** ejecuta `oci --repair`; no hace falta instalar glibc, parchear ELF ni
+  usar `patchelf`.
+- **No hay espacio:** libera almacenamiento desde Android/Termux y vuelve a ejecutar la
+  instalación. No borres `var/lib/proot-distro` manualmente si quieres conservar el guest.
+- **Diagnóstico:** `oci --doctor`, `oci --distro status` y `oci --log`.

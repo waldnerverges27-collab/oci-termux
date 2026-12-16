@@ -1,83 +1,103 @@
-# oci — OpenCode Infinite para Termux (nativo)
+# oci — OpenCode Infinite para Termux, con Debian
 
-Puerto del método de [opencode-infinite](https://gitlab.com/jekooo/opencode-infinite) para
-Termux, con opencode v2 nativo: sin proot, sin Debian, sin root.
+`oci` es un controlador de sesiones y rutas de salida para OpenCode. Termux aloja el CLI y
+`proot-distro`; OpenCode, WARP, Tor, proxies y las herramientas de desarrollo se ejecutan
+únicamente dentro de un guest Debian. No requiere root ni parchea binarios ELF de Android.
 
-Al agotarse el cupo gratuito, `oci` cambia la IP de salida, valida la ruta en una sesión
-desechable y reanuda la misma conversación, sin `continue` visible.
+Al agotarse el cupo, el vigilante puede cambiar la ruta, comprobarla y reanudar la misma
+conversación. Las funciones de modos, copias de seguridad y mantenimiento siguen disponibles.
 
-## Cómo corre opencode sin proot
+## Debian es opcional
 
-1. `glibc-repo` + `glibc-runner` aportan `$PREFIX/glibc` con `ld-linux-aarch64.so.1`.
-2. Se descarga `@opencode/cli-linux-arm64` de npm y se verifica su sha512.
-3. Se reescribe **`PT_INTERP` byte a byte** sobre `.interp` + `.note`, sin mover offsets ni
-   cambiar el tamaño.
-4. El lanzador suelta `LD_PRELOAD` de bionic, apunta `LD_LIBRARY_PATH` a glibc y fija `TMPDIR`.
+El instalador pregunta antes de descargar el contenedor. La respuesta predeterminada es no.
+También puedes decidir explícitamente:
 
-**No se usa `patchelf`**: el binario es `ET_EXEC` no-PIE y patchelf desplaza la base de imagen
-→ SIGSEGV. Si Android bloquea syscalls, se instala un shim que las vuelve `-ENOSYS`.
-
-## Egress
-
-`AUTO` (por defecto) prueba `WARP`, luego `TOR`, luego `PROXY`, y cae a `NONE` si nada
-funciona; `ASK` pregunta la ruta al abrir sesión. Cada ruta guarda su tiempo medido y `AUTO`
-empieza por la más rápida. WARP usa `warp-plus`: WireGuard en espacio de usuario, sin TUN ni
-root (no `warp-cli`/`warp-svc`, que no existen en Termux). Rotar es borrar la identidad y
-rearrancar. Con `WARP_EXTRA` se le pasan `--scan`, `--gool` o `--cfon --country XX`. Si la red
-bloquea UDP, `oci --install-usque` añade WARP por MASQUE (Cloudflare) sobre TCP 443; `AUTO`
-prueba `warp-plus` y cae a `usque`.
-
-## Comandos
-
-```
-oci              menu
-oci --install    instala opencode y WARP
-oci --update     actualiza con rollback
-oci --repair     repara parche, shim y lanzador
-oci --auto       instala si falta y abre sesión
-oci --new-ip     rota la IP y sale
-oci --run [args] ejecuta opencode aquí
-oci --modes      modos de trabajo de opencode (hacker, pentest, jailbreak, ...)
-oci --backup     copia config, modos y sesion
-oci --restore    restaura la ultima copia
-oci --clean      limpia temporales e informes viejos
-oci --log [N]    ultimas lineas del registro
+```bash
+OCI_DISTRO=1 bash install.sh   # aceptar la instalación de Debian
+OCI_DISTRO=0 bash install.sh   # omitirla; se puede instalar después
+oci --install-distro           # instalar o reparar Debian cuando tú lo decidas
 ```
 
-## Mantenimiento
+Sin `OCI_DISTRO`, `install.sh` pide confirmación en una terminal. Si no hay terminal, omite
+Debian y deja el comando para instalarla más tarde. OpenCode y las herramientas no se instalan
+en Termux de forma nativa.
 
-Copia y restaura la configuración y la sesión antes de tocar nada, limpia temporales y
-revisa el registro con `oci --backup`, `oci --restore`, `oci --clean` y `oci --log`; o desde
-el menú → **Mantenimiento**. Detalle en `docs/USAGE.md`.
+## Arquitectura
 
-## Modos de trabajo
+- **Host Termux:** `oci`, `proot`, `proot-distro`, configuración y datos del usuario.
+- **Guest Debian:** OpenCode, Node.js/npm, WARP, Tor/Privoxy, proxies y herramientas de
+  desarrollo. `proot-distro` ejecuta Debian sin root de Android.
+- **Sesiones:** el home compartido permite reutilizar configuración compatible; la carpeta
+  actual del proyecto se monta en el guest. Las claves de proveedor y opciones necesarias se
+  envían mediante una lista allowlist.
 
-Además de `build` y `plan`, `oci` instala nueve agentes primarios que se cambian en la TUI
-con **Shift+Tab**: `hacker`, `pentest`, `jailbreak`, `reversing`, `debug`, `devops`,
-`review`, `docs` y `teacher`. Se gestionan con `oci --modes` o desde el menú y se pueden
-fijar como agente por defecto (`oci --modes use hacker`). Detalle en `docs/USAGE.md`.
+El runtime ya no contiene el constructor ELF nativo, el parche `PT_INTERP`, el shim seccomp
+ni un entorno glibc para ejecutar OpenCode desde Bionic.
 
 ## Instalación
 
-Un solo comando, sin clonar nada:
+Un solo comando, sin clonar el repositorio:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/waldnerverges27-collab/oci-termux/main/install.sh | bash
 ```
 
-O desde el repositorio descargado:
+O desde una copia local:
 
 ```bash
 bash install.sh
 ```
 
-El instalador hace todo solo: paquetes, glibc, opencode parcheado, WARP, lanzador, docs y
-autoprueba, con pasos numerados `[1/6]`, spinner, barra de descarga real y resumen final.
-Sin terminal (o con `OCI_NO_ANIM=1`) cae a texto plano legible en registros.
+El instalador configura las dependencias de Termux, instala los archivos y pregunta si deseas
+instalar Debian. `OCI_DISTRO=1` acepta y `OCI_DISTRO=0` la omite. La preparación de Debian
+puede descargar varios cientos de MB; consulta `docs/INSTALL.md`.
 
-Variables útiles: `OCI_REF` (rama, etiqueta o commit), `OCI_TARGET` (versión de opencode),
-`OCI_FORCE=1` (reinstala), `OCUI_COLOR=on|off`, `OCI_ASCII=1`, `OCI_NO_ANIM=1`.
-Detalle en `docs/INSTALL.md`.
+## Comandos principales
+
+```text
+oci                         menú interactivo
+oci --install-distro        instalar/reparar Debian y el runtime guest
+oci --distro shell          abrir una shell Debian
+oci --distro run -- CMD     ejecutar un comando de desarrollo en Debian
+oci --distro tools          instalar el perfil completo de herramientas
+oci --distro status         ver el estado de Debian y sus componentes
+oci --auto                  abrir sesión; pide confirmación si falta Debian
+oci --run [args]            ejecutar OpenCode dentro de Debian
+oci --preset WARP|TOR|PROXY|NONE
+oci --install-warp          instalar WARP dentro de Debian
+oci --install-usque         instalar el motor MASQUE de WARP en Debian
+oci --backup / --restore    guardar/restaurar configuración y datos de oci
+oci --uninstall [--yes]     quitar oci/OpenCode, conservando Debian y datos
+```
+
+`oci --distro reset` y `oci --distro remove` son destructivos: piden confirmación; `--yes`
+permite automatizarlos explícitamente. `remove` borra todo el rootfs Debian, incluidos paquetes,
+proyectos y archivos que solo existan dentro del guest. La desinstalación normal de oci no
+elimina el contenedor.
+
+## Rutas de salida
+
+`AUTO` prueba WARP, Tor y proxies, y cae a conexión directa (`NONE`) si no hay un túnel usable.
+`ASK` permite elegir. OpenCode permanece dentro de Debian también en modo directo.
+
+- **WARP:** el runtime guest intenta el cliente disponible y puede usar `warp-plus` o `usque`
+  como motores alternativos. `usque` ofrece MASQUE sobre HTTP/2/TCP cuando UDP está bloqueado.
+- **TOR:** Tor y su puente Privoxy se ejecutan dentro de Debian.
+- **PROXY:** la lista se descarga y prueba desde el guest.
+
+Los puertos son locales al guest. Las variables de configuración del controlador se pasan a
+las sesiones Debian. Consulta `docs/USAGE.md` y `docs/TROUBLESHOOTING.md` para ajustes y
+solución de problemas.
+
+## Modos y mantenimiento
+
+`oci --modes` instala y administra nueve agentes de trabajo (hacker, pentest, jailbreak,
+reversing, debug, devops, review, docs y teacher). Los archivos ajenos a oci no se sobrescriben
+ni se borran.
+
+`oci --backup`, `oci --restore`, `oci --clean` y `oci --log` gestionan las copias y los
+registros. La desinstalación conserva `config.env`, patrones, informes, copias, credenciales,
+el home compartido y el rootfs Debian. Los symlinks ajenos o modificados se dejan intactos.
 
 ## Licencia
 
