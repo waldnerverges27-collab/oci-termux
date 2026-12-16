@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.4.3"
+VERSION="2.4.4"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -39,7 +39,7 @@ done
 unset _cand
 [ -n "$MAINT_LIB" ] && . "$MAINT_LIB"
 have_maint(){ declare -F backup_create >/dev/null 2>&1; }
-ROUTE_OWNED=0; EGRESS_ERR=""
+ROUTE_OWNED=0; EGRESS_ERR=""; PROBE_MODE=0
 PAT_ROTATE_DEF='usage limit|out of usage|insufficient credits|payment required|free_limit|free-limit|free usage|ip (is )?blocked|blocked ip|403.*region|region.*403'
 PAT_ASK_DEF='rate limit|rate_limit_exceeded|too many requests|status(Code)?[=: ]*429|HTTP 429'
 PAT_NOOP_DEF='compaction|context length exceeded|context_length_exceeded|maximum context|model not found|invalid model|ProviderModelNotFound|content filter|content policy|content_policy'
@@ -225,12 +225,15 @@ tor_stop(){ local tp pp; tp=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
   [ -n "$tp" ] && pid_cmdline "$tp" | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
   pp=$(cat "$STATE_DIR/privoxy.pid" 2>/dev/null)
   [ -n "$pp" ] && pid_cmdline "$pp" | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
-proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 deadline=$((SECONDS + 60)) remaining
+proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 budget=60 deadline remaining
+  [ "${PROBE_MODE:-0}" = 1 ] && budget=30
+  deadline=$((SECONDS + budget))
   if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL" 2>/dev/null); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" 2>/dev/null | head -c 1048576); fi
   [ -n "$raw" ] || { EGRESS_ERR='sin lista de proxies'; log 'lista de proxies vacia'; return 1; }
   list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
   [ -n "$list" ] || { EGRESS_ERR='lista de proxies sin ip:puerto'; log 'lista de proxies sin ip:puerto'; return 1; }
   while IFS= read -r p; do tries=$(( tries + 1 )); [ "$tries" -gt "$PROXY_TRY_MAX" ] && break
+    [ "${OPT_QUIET:-0}" = 1 ] || [ $(( tries % 5 )) -ne 0 ] || printf '    probando proxies: %d/%d\n' "$tries" "$PROXY_TRY_MAX"
     remaining=$(( deadline - SECONDS )); [ "$remaining" -gt 0 ] || break
     [ "$remaining" -gt "$PROXY_PROBE_TIMEOUT" ] && remaining=$PROXY_PROBE_TIMEOUT
     [ "$DRY" = 1 ] && { PROXY_URL="http://$p"; return 0; }
@@ -241,12 +244,13 @@ method_installed(){ case $1 in WARP) warp_installed;; TOR) need_cmd tor && need_
 egress_up(){ PROXY_URL=""; EGRESS_ERR=""
   case $EGRESS in AUTO|ASK) egress_up_auto;; WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; NONE) return 0;; *) return 1;; esac; }
 egress_up_auto(){ local m; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m
-    [ "$m" = NONE ] && { log 'egress: directo'; return 0; }; egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
+    [ "$m" = NONE ] && { log 'egress: directo'; say warn '  ninguna ruta con tunel levanto; uso conexion directa (NONE).'; return 0; }
+    egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
 egress_rotate(){ PROXY_URL=""; EGRESS_ERR=""; case $EGRESS in WARP) warp_rotate;; TOR) tor_stop; tor_start;; PROXY) proxy_pick;; *) return 1;; esac; }
-egress_auto(){ local m
+egress_auto(){ local m; PROBE_MODE=1
   for m in "$@"; do method_installed "$m" || continue; EGRESS=$m
-    [ "$m" = NONE ] && { PROXY_URL=""; return 0; }
-    say info "Probando ruta $m..."; egress_new && return 0; egress_down; done; return 1; }
+    [ "$m" = NONE ] && { PROXY_URL=""; PROBE_MODE=0; say warn '  ninguna ruta con tunel levanto; uso conexion directa (NONE).'; return 0; }
+    say info "Probando ruta $m..."; egress_new && { PROBE_MODE=0; return 0; }; egress_down; done; PROBE_MODE=0; return 1; }
 egress_down(){ case $EGRESS in WARP|AUTO) warp_stop 2>/dev/null || true;; TOR) tor_stop 2>/dev/null || true;; esac; PROXY_URL=""; }
 ip_key(){ local ip=${1,,} left right a b n i out=""
   [[ $ip == *:* ]] || { printf '%s' "$ip"; return 0; }; ip=${ip%%\%*}
@@ -281,8 +285,10 @@ hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="
       if [[ ${EGRESS_ERR:-} == *429* ]]; then say warn '  Cloudflare 429: espera ~15 min antes de volver a rotar.'; return 1; fi
       if [ "$EGRESS" = TOR ] && [[ ${EGRESS_ERR:-} == "tor se cerro"* || ${EGRESS_ERR:-} == "tor sin bootstrap"* ]]; then
         say warn '  TOR no consigue circuito en esta red; paso a la siguiente ruta.'; return 1; fi
+      if [ "$EGRESS" = PROXY ] && [ "${PROBE_MODE:-0}" = 1 ]; then
+        say warn '  PROXY sin salida en esta red.'; return 1; fi
       if [ "$EGRESS" = WARP ] && [ "$i" -ge "$tries" ] && [[ ${EGRESS_ERR:-} == *"context deadline exceeded"* || ${EGRESS_ERR:-} == *"connection test failed"* ]]; then
-        say warn '  WARP no completa el tunel: la red puede bloquear UDP (prueba otra red u oci --preset TOR).'; fi
+        say warn '  WARP no completa el tunel: la red puede bloquear UDP (prueba otra red).'; fi
       sleep "$interval"; continue; }
     end=$(( SECONDS + 20 ))
     while :; do t=$(trace_get); ip=$(printf '%s' "$t" | sed -n 's/^ip=//p'); gl=$(printf '%s' "$t" | sed -n 's/^loc=//p'); [ -n "$ip" ] && break; [ "$SECONDS" -ge "$end" ] && break; sleep 1; done
@@ -581,7 +587,7 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     folder=$(cat "$LAST_FOLDER" 2>/dev/null); [ -d "${folder:-}" ] || folder=$HOME
     run_session "$folder"; exit $?; fi
   if [ "$NEWIP" = 1 ]; then
-    if [ "$EGRESS" = AUTO ] || [ "$EGRESS" = ASK ]; then egress_auto WARP TOR PROXY || exit 1
+    if [ "$EGRESS" = AUTO ] || [ "$EGRESS" = ASK ]; then egress_auto WARP TOR PROXY || { say err 'ninguna ruta levanto (WARP, TOR, PROXY).'; exit 1; }
     else egress_up || { say err "$EGRESS no levanto${EGRESS_ERR:+: $EGRESS_ERR}."; exit 1; }; egress_new || exit 1; fi
     say ok "ruta: $(current_ip)"; exit 0; fi
   if [ ! -t 0 ] || [ ! -t 1 ]; then say err 'se necesita una terminal interactiva; usa --auto, --run o --new-ip.'; exit 2; fi

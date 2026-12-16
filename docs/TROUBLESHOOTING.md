@@ -32,6 +32,11 @@ en esta red (puertos 9001/443/9030 bloqueados o sin salida). `oci` corta la rond
 primer intento y pasa a la siguiente ruta (`PROXY`). Si el motivo tiene detalle, sale de
 `tor.log`.
 
+**`PROXY sin salida en esta red` / `ningun proxy respondio`** — la lista pública
+(`PROXY_LIST_URL`) no tiene proxies vivos desde tu red. El sondeo de ruta se limita a ~30 s y
+no repite ronda; tras eso `oci` avisa y usa conexión directa (`NONE`) si está en la lista de
+`AUTO`. Pon una lista propia en `PROXY_LIST_URL` o usa `--preset NONE`.
+
 **«rotacion fallida: …»** — desde 2.4.2 la línea dice el motivo real (último `ERROR` de
 `warp.log` o el paso que faltó: puente privoxy, `warp=on` en el trace, gateway). Si el motivo
 es un `429` de Cloudflare al registrar la identidad nueva, la ronda se corta al primer intento

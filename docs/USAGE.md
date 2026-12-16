@@ -36,6 +36,11 @@ sin respuesta. Un `429` de Cloudflare y un TOR que no arranca cortan la ronda al
 intento (espera ~15 min en el 429); WARP que no completa el túnel avisa al final de que la red
 puede bloquear UDP.
 
+Cuando `AUTO` prueba rutas al abrir sesión (`Probando ruta …`), PROXY muestra el avance
+(`probando proxies: 5/25`) y, si la lista no da nada, el sondeo se limita a ~30 s y no repite
+ronda: pasa de inmediato a la siguiente ruta. Si ninguna ruta con túnel levanta, se avisa y
+se sigue con conexión directa (`NONE`).
+
 ## Ajustes útiles
 
 `PROBE` (gasta cupo), `TARGET_COUNTRY`, `AUTO_ROTATE`, `ROTATE_STOP_COUNT`, `WATCH`.
