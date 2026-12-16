@@ -109,6 +109,8 @@ t 'modes_export define default_agent' 'modes_svc "modes_set_active hacker; modes
 t 'modes_fix_active limpia modo borrado' 'modes_svc "modes_set_active hacker; rm -f \"\$(md_file hacker)\"; modes_fix_active; [ -z \"\$OC_MODE\" ]"'
 printf '\n[mantenimiento]\n'
 maint_run(){ env OCI_NO_MAIN=1 OCI_STATE="$TMPD" XDG_CONFIG_HOME="$XQ" PREFIX="$PFX" OCUI_COLOR=off OCI_BACKUP_DIR="$TMPD/backups" TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; '"$1"; }
+# entorno para invocar bin/oci.sh como proceso: TMPDIR aislado (nunca el real)
+maint_env(){ printf 'OCI_STATE=%s XDG_CONFIG_HOME=%s OCI_BACKUP_DIR=%s TMPDIR=%s OCUI_COLOR=off OCI_NO_ANIM=1' "$TMPD" "$XQ" "$TMPD/backups" "$TMPD/tmp"; }
 MAG="$XQ/opencode/agents"
 mkdir -p "$TMPD/tmp" "$TMPD/backups"
 printf 'X=1\nOC_MODE=hacker\n' > "$TMPD/config.env"
@@ -154,15 +156,31 @@ t 'clean rota informes (conserva 5)' 'maint_run clean_targets | grep -c reports 
 maint_run 'backup_create >/dev/null' >/dev/null
 t 'doctor lista copias' 'maint_run doctor 2>&1 | grep -q "copias:"'
 t 'doctor avisa limpieza pendiente' 'printf "t" > "$TMPD/limit.flag"; maint_run doctor 2>&1 | grep -q "limpieza pendiente"; maint_run clean_cli >/dev/null'
-t 'oci --backup' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' bash ./bin/oci.sh --backup | grep -q 'copia:'"
-t 'oci --log' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --log 5 | grep -q '<usuario>'"
-t 'oci --clean --dry-run no borra' "printf 't' > '$TMPD/resume.out'; OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' bash ./bin/oci.sh --clean --dry-run >/dev/null && [ -f '$TMPD/resume.out' ]"
-t 'oci --clean borra' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' bash ./bin/oci.sh --clean >/dev/null && [ ! -e '$TMPD/resume.out' ]"
-t 'oci --help lista --backup' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--backup'"
-t 'oci --help lista --restore' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--restore'"
-t 'oci --help lista --clean' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--clean'"
-t 'oci --help lista --log' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--log'"
-t 'oci --help lista --install-dev' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--install-dev'"
+t 'oci --backup' "$(maint_env) bash ./bin/oci.sh --backup | grep -q 'copia:'"
+t 'oci --log' "$(maint_env) bash ./bin/oci.sh --log 5 | grep -q '<usuario>'"
+t 'oci --clean --dry-run no borra' "printf 't' > '$TMPD/resume.out'; $(maint_env) bash ./bin/oci.sh --clean --dry-run >/dev/null && [ -f '$TMPD/resume.out' ]"
+t 'oci --clean borra' "$(maint_env) bash ./bin/oci.sh --clean >/dev/null && [ ! -e '$TMPD/resume.out' ]"
+# regresion 2.4.1: clean nunca borra el cwd ni el arbol de un instalador vivo
+RROOT=$PWD
+CI="$TMPD/tmp/oci-install.ci"; mkdir -p "$CI/bin"
+clean_from(){ ( cd "$1" && env OCI_NO_MAIN=1 OCI_STATE="$TMPD" XDG_CONFIG_HOME="$XQ" OCI_BACKUP_DIR="$TMPD/backups" TMPDIR="$TMPD/tmp" bash -c ". '$RROOT/bin/oci.sh'; load_cfg; clean_targets" 2>/dev/null ); }
+t 'clean no lista el cwd' "! clean_from '$CI' | grep -q 'oci-install\.ci'"
+t 'clean no lista ancestro del cwd' "! clean_from '$CI/bin' | grep -q 'oci-install\.ci'"
+t 'oci --clean desde el arbol no lo borra' "( cd '$CI' && OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' TMPDIR='$TMPD/tmp' bash '$RROOT/bin/oci.sh' --clean >/dev/null 2>&1; [ -d '$CI' ] && [ -d '$CI/bin' ] )"
+mkdir -p "$TMPD/tmp/oci-install.other"; printf 'r' > "$TMPD/tmp/oci-install.other/f"
+t 'clean si borra arbol ajeno sin instalador' "maint_run clean_cli >/dev/null; [ ! -e '$TMPD/tmp/oci-install.other' ]"
+mkdir -p "$TMPD/tmp/oci-install.live"; printf 'r' > "$TMPD/tmp/oci-install.live/f"
+sleep 30 & LIVEPID=$!
+printf '%s\n' "$LIVEPID" > "$TMPD/tmp/oci-install.live/.oci.pid"
+t 'clean respeta instalador vivo' "maint_run clean_cli >/dev/null; [ -e '$TMPD/tmp/oci-install.live/f' ]"
+kill "$LIVEPID" 2>/dev/null; wait "$LIVEPID" 2>/dev/null
+t 'clean borra instalador muerto' "maint_run clean_cli >/dev/null; [ ! -e '$TMPD/tmp/oci-install.live' ]"
+rm -rf "$CI"
+t 'oci --help lista --backup' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --help | grep -q -- '--backup'"
+t 'oci --help lista --restore' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --help | grep -q -- '--restore'"
+t 'oci --help lista --clean' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --help | grep -q -- '--clean'"
+t 'oci --help lista --log' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --help | grep -q -- '--log'"
+t 'oci --help lista --install-dev' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --help | grep -q -- '--install-dev'"
 DR="$TMPD/devrepo"; DS="$TMPD/devstate"; DH="$TMPD/devhome"
 mkdir -p "$DS" "$DR/bin" "$DH/.opencode" "$TMPD/devpfx/bin"
 printf 'viejo motor\n' > "$DS/oci.sh"
@@ -171,15 +189,15 @@ cp bin/oci.sh bin/modes.sh bin/maint.sh bin/ocb.sh bin/ui.sh "$DR/bin/"
 printf 'ob_install(){ return 0; }\nob_tools(){ return 0; }\nensure_glibc(){ return 0; }\n' >> "$DR/bin/ocb.sh"
 ln=$(grep -n 'if \[ -z "${OCI_NO_MAIN:-}" \]' "$DR/bin/oci.sh" | head -n1 | cut -d: -f1)
 { head -n $(( ln - 1 )) "$DR/bin/oci.sh"; printf 'ensure_deps(){ return 0; }\ninstall_warp(){ return 1; }\nob_install(){ return 0; }\n'; tail -n +$ln "$DR/bin/oci.sh"; } > "$DR/bin/oci.new" && mv -f "$DR/bin/oci.new" "$DR/bin/oci.sh"
-env HOME="$DH" OCI_STATE="$DS" XDG_CONFIG_HOME="$XQ" PREFIX="$TMPD/devpfx" OCUI_COLOR=off OCI_ASCII=1 OCI_NO_ANIM=1 OCI_MODES_DIR="$TMPD/devmodes" bash "$DR/bin/oci.sh" --install-dev >/dev/null 2>&1
-t 'oci --install-dev copia motor' 'grep -q "2.4.0" "$DS/oci.sh" && [ "$(wc -l < "$DS/oci.sh")" -gt 100 ]'
+env HOME="$DH" OCI_STATE="$DS" XDG_CONFIG_HOME="$XQ" PREFIX="$TMPD/devpfx" TMPDIR="$TMPD/tmp" OCUI_COLOR=off OCI_ASCII=1 OCI_NO_ANIM=1 OCI_MODES_DIR="$TMPD/devmodes" bash "$DR/bin/oci.sh" --install-dev >/dev/null 2>&1
+t 'oci --install-dev copia motor' 'grep -q "^VERSION=\"2\." "$DS/oci.sh" && [ "$(wc -l < "$DS/oci.sh")" -gt 100 ]'
 t 'oci --install-dev guarda .bak' '[ -f "$DS/oci.sh.bak" ] && grep -q "viejo motor" "$DS/oci.sh.bak"'
 t 'oci --install-dev copia modos' 'grep -q "oci-mode" "$DS/modes.sh" && grep -q "backup_create" "$DS/maint.sh"'
 printf '\n[interfaz]\n'
 
-t '-V responde' "OCI_STATE='$TMPD' bash ./bin/oci.sh -V | grep -q '^2\.'"
-t 'help lista --update' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--update'"
-t 'opcion desconocida rc=2' "OCI_STATE='$TMPD' bash ./bin/oci.sh --nope >/dev/null 2>&1; [ \$? = 2 ]"
+t '-V responde' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh -V | grep -q '^2\.'"
+t 'help lista --update' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --help | grep -q -- '--update'"
+t 'opcion desconocida rc=2' "OCI_STATE='$TMPD' TMPDIR='$TMPD/tmp' bash ./bin/oci.sh --nope >/dev/null 2>&1; [ \$? = 2 ]"
 printf '\n[progreso]\n'
 P='OCI_ASCII=1 OCUI_COLOR=off OCI_NO_ANIM=1'
 t 'ui carga' "( . ./bin/ui.sh; declare -F ui_bar >/dev/null && declare -F ui_step_begin >/dev/null && declare -F ui_download >/dev/null )"

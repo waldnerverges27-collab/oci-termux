@@ -45,3 +45,5 @@ se crean solas antes de cada `--install`/`--uninstall`; `oci --backup` las crea 
 
 **Poco espacio** — `oci --clean` libera temporales, informes viejos y copias sobrantes sin
 tocar tu configuración ni tus agentes propios. Ver qué haría: `oci --clean --dry-run`.
+Si queda un `oci-install.*` en `$TMPDIR` es de una instalación interrumpida: `--clean` lo borra
+salvo que sea el directorio actual o que su instalador siga vivo.
