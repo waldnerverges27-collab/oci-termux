@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.5.0"
+VERSION="2.6.0"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -16,7 +16,7 @@ DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
 LIMIT_FLAG="$STATE_DIR/limit.flag"; ASK_FLAG="$STATE_DIR/ask.flag"; ASK_LAST="$STATE_DIR/ask.last"
 ROT_LOG="$STATE_DIR/rotations.log"; OC_PIDS="$STATE_DIR/oc.pids"; PATTERNS="$STATE_DIR/patterns.conf"
 LAST_FOLDER="$STATE_DIR/last_folder"; AUTH_SNAP="$STATE_DIR/auth_snapshot/auth.json"
-WARP_BIN="${PREFIX:+$PREFIX/bin/}warp-plus"
+WARP_BIN="${PREFIX:+$PREFIX/bin/}warp-plus"; USQUE_BIN="${PREFIX:+$PREFIX/bin/}usque"
 DRY="${OCI_DRY:-0}"; FORCE="${FORCE:-0}"; SKIP_SUM="${SKIP_SUM:-0}"; ESC=$'\e'
 SELF="$(readlink -f "$0" 2>/dev/null || true)"; OCI_SELF="$SELF"
 OCB_LIB=""
@@ -53,6 +53,9 @@ add_set WARP_PORT Warp num 8086 'Puerto SOCKS de WARP' 'SOCKS local de warp-plus
 add_set WARP_HTTP_PORT Warp num 8119 'Puerto HTTP de WARP' 'Puente HTTP para opencode.' 1:65535
 add_set WARP_EXTRA Warp text '' 'Opciones de warp-plus' 'Extra: --scan, --cfon --country US, --gool.' ''
 add_set WARP_WAIT Warp num 20 'Espera WARP (s)' 'Maximo esperando el puerto SOCKS.' 5:120
+add_set WARP_MODE Warp enum auto 'Motor de WARP' 'auto = warp-plus (WireGuard); usque = MASQUE/HTTP2 si UDP bloqueado.' auto,warp-plus,usque
+add_set USQUE_MODE Warp enum http-proxy 'Modo de usque' 'http-proxy (HTTP CONNECT) o l4-http-proxy (mas ligero).' http-proxy,l4-http-proxy
+add_set USQUE_HTTP2 Warp bool 1 'usque por HTTP/2' 'http-proxy por TCP 443 en vez de QUIC/UDP.' ''
 add_set TOR_SOCKS_PORT Tor num 9050 'Puerto SOCKS de Tor' 'SOCKS del Tor que arranca oci.' 1:65535
 add_set TOR_HTTP_PORT Tor num 8118 'Puerto HTTP del puente' 'Debe estar libre.' 1:65535
 add_set TOR_BOOTSTRAP_WAIT Tor num 120 'Espera bootstrap (s)' 'Maximo esperando circuito Tor.' 30:900
@@ -161,18 +164,31 @@ export_proxy(){ export NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,12
   if [ -n "${PROXY_URL:-}" ]; then export HTTP_PROXY="$PROXY_URL" HTTPS_PROXY="$PROXY_URL" ALL_PROXY="$PROXY_URL" http_proxy="$PROXY_URL" https_proxy="$PROXY_URL" all_proxy="$PROXY_URL"
   else unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; fi; }
 warp_installed(){ need_cmd warp-plus; }
-install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_android-arm64.zip" b
-  case "$(uname -m)" in aarch64|arm64) ;; x86_64|amd64) url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_linux-amd64.zip";; *) return 1;; esac
-  [ -n "${WARP_URL:-}" ] && url="$WARP_URL"
-  need_cmd unzip || pkg_install unzip; mkdir -p "$STATE_DIR/warp.x"
-  if [ "${OB_UI:-0}" = 1 ]; then ui_download "$url" "$STATE_DIR/warp.zip" "warp-plus" || { log 'descarga warp fallida'; return 1; }
+# _warp_fetch <url> <patron> <destino>: descarga un zip, saca el primer archivo que coincide y lo deja en <destino>
+_warp_fetch(){ local url=$1 pat=$2 dst=$3 b
+  need_cmd unzip || pkg_install unzip; rm -rf "$STATE_DIR/warp.x"; mkdir -p "$STATE_DIR/warp.x"
+  if [ "${OB_UI:-0}" = 1 ]; then ui_download "$url" "$STATE_DIR/warp.zip" "${dst##*/}" || { log 'descarga warp fallida'; return 1; }
   else curl -fsSL -m 300 "$url" -o "$STATE_DIR/warp.zip" || { log 'descarga warp fallida'; return 1; }; fi
   unzip -o -q "$STATE_DIR/warp.zip" -d "$STATE_DIR/warp.x" || return 1
-  b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name 'warp-plus*' | head -n1)
+  b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name "$pat" | head -n1)
   [ -n "$b" ] || return 1
-  mv -f "$b" "$WARP_BIN"; chmod 755 "$WARP_BIN"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; log 'warp-plus instalado'; }
+  mv -f "$b" "$dst"; chmod 755 "$dst"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; return 0; }
+install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
+  local url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_android-arm64.zip"
+  case "$(uname -m)" in aarch64|arm64) ;; x86_64|amd64) url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_linux-amd64.zip";; *) return 1;; esac
+  [ -n "${WARP_URL:-}" ] && url="$WARP_URL"
+  _warp_fetch "$url" 'warp-plus*' "$WARP_BIN" || return 1; log 'warp-plus instalado'; }
+# install_usque: MASQUE de Cloudflare (usque, MIT) como alternativa a warp-plus cuando UDP esta bloqueado.
+install_usque(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
+  local url="https://github.com/Diniboy1123/usque/releases/latest/download/usque_android_arm64.zip" arch
+  case "$(uname -m)" in aarch64|arm64) arch=arm64;; x86_64|amd64) arch=amd64;; *) return 1;; esac
+  [ "$arch" = amd64 ] && url="https://github.com/Diniboy1123/usque/releases/latest/download/usque_linux_amd64.zip"
+  [ -n "${USQUE_URL:-}" ] && url="$USQUE_URL"
+  _warp_fetch "$url" 'usque*' "$USQUE_BIN" || return 1; log 'usque instalado'; }
+usque_installed(){ [ -x "$USQUE_BIN" ] || need_cmd usque; }
+usque_cfg(){ printf '%s' "$STATE_DIR/usque.json"; }
 warp_running(){ port_open "$WARP_PORT"; }
+warp_engine(){ cat "$STATE_DIR/warp.engine" 2>/dev/null || printf ''; }
 # Lee /proc/PID/cmdline sin ruido: bash aplica las redirecciones de izquierda a derecha,
 # asi que 2>/dev/null va ANTES de < para callar el aviso si el pid ya murio.
 pid_cmdline(){ local p=${1:-}
@@ -187,11 +203,43 @@ tor_why(){ local l
   l=$(grep -E '\[[a-z]+\]' "$STATE_DIR/tor.log" 2>/dev/null | tail -n1 | sed -E 's/^[A-Z][a-z]{2} [0-9]+ [0-9:.]+ //; s/^\[[a-z]+\] //')
   printf '%s' "${l:0:120}"; }
 warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null)
-  [ -n "$p" ] && pid_cmdline "$p" | grep -qaF warp-plus && kill "$p" 2>/dev/null
+  [ -n "$p" ] && pid_cmdline "$p" | grep -qaE 'warp-plus|usque' && kill "$p" 2>/dev/null
   rm -f "$STATE_DIR/warp.pid"
   p=$(cat "$STATE_DIR/privoxy-warp.pid" 2>/dev/null)
   [ -n "$p" ] && pid_cmdline "$p" | grep -qaF "privoxy-warp.conf" && kill "$p" 2>/dev/null
-  rm -f "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_PORT" down 5 || true; }
+  rm -f "$STATE_DIR/privoxy-warp.pid" "$STATE_DIR/warp.engine"; port_wait "$WARP_PORT" down 5 || true; }
+# Ultimo motivo de error de usque.log.
+usque_why(){ local l
+  l=$(grep -Ei 'error|failed|fatal' "$STATE_DIR/usque.log" 2>/dev/null | tail -n1 | sed -E 's/^[0-9]{4}\/[0-9]{2}\/[0-9]{2} [0-9:]+ //' | tr -d '"')
+  printf '%s' "${l:0:120}"; }
+# usque_start: WARP por MASQUE (Cloudflare). HTTP/2 = TCP 443 (sirve con UDP bloqueado); si no, QUIC/UDP.
+usque_start(){ local cfg pid i why t ub=usque
+  usque_installed || { log 'usque ausente'; EGRESS_ERR='usque ausente'; return 1; }
+  [ -x "$USQUE_BIN" ] && ub=$USQUE_BIN
+  cfg=$(usque_cfg)
+  ROUTE_OWNED=1
+  [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_PORT"; return 0; }
+  warp_running && [ "$(warp_engine)" != usque ] && warp_stop
+  mkdir -p "$STATE_DIR"; : > "$STATE_DIR/usque.log"
+  if [ ! -s "$cfg" ]; then
+    log 'usque: registrando identidad MASQUE'
+    ( cd "$STATE_DIR" && timeout 90 "$ub" -c "$cfg" register >>"$STATE_DIR/usque.log" 2>&1 </dev/null )
+    if [ ! -s "$cfg" ]; then why=$(usque_why); EGRESS_ERR="usque no registro${why:+: $why}"
+      log "usque: $EGRESS_ERR"; return 1; fi; fi
+  # l4-http-proxy solo habla HTTP/3 (UDP) y no acepta --http2; http-proxy acepta --http2 (TCP 443).
+  local sm=${USQUE_MODE:-http-proxy}; case $sm in l4-http-proxy|http-proxy) ;; *) sm=http-proxy;; esac
+  local margs=()
+  [ "$sm" = http-proxy ] && [ "${USQUE_HTTP2:-1}" = 1 ] && margs=(--http2)
+  ( cd "$STATE_DIR" && exec "$ub" -c "$cfg" "$sm" -b 127.0.0.1 -p "$WARP_PORT" "${margs[@]}" ) >>"$STATE_DIR/usque.log" 2>&1 &
+  pid=$!; echo "$pid" > "$STATE_DIR/warp.pid"; printf 'usque\n' > "$STATE_DIR/warp.engine"
+  local wwait=${WARP_WAIT:-20}; [ "$wwait" -ge 5 ] 2>/dev/null || wwait=20
+  for ((i=0;i<wwait;i++)); do port_open "$WARP_PORT" && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid" "$STATE_DIR/warp.engine"
+    why=$(usque_why); EGRESS_ERR="usque no abrio el puerto${why:+: $why}"
+    log "usque no abrio puerto: $EGRESS_ERR"; return 1; fi
+  PROXY_URL="http://127.0.0.1:$WARP_PORT"; sleep 2
+  t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { EGRESS_ERR='usque no sale por WARP (trace sin warp=on)'; log 'usque no activo'; return 1; }
+  gateway_ok || { EGRESS_ERR='gateway sin respuesta'; return 1; }; }
 warp_bridge(){ printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$WARP_HTTP_PORT" "$WARP_PORT" > "$STATE_DIR/privoxy-warp.conf"
   port_open "$WARP_HTTP_PORT" && return 0; need_cmd privoxy || return 1
   privoxy --no-daemon "$STATE_DIR/privoxy-warp.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_HTTP_PORT" up 10; }
@@ -203,22 +251,36 @@ warp_extra_args(){ WEXTRA=(); local tok i n; local -a w=()
     --scan|--gool|--cfon) WEXTRA+=("$tok");;
     --country) [ "${w[i+1]:-}" ] && [[ ${w[i+1]} =~ ^[A-Za-z]{2}$ ]] && { WEXTRA+=(--country "${w[i+1]^^}"); i=$((i+1)); };;
   esac; done; return 0; }
-warp_start(){ warp_installed || { log 'warp-plus ausente'; EGRESS_ERR='warp-plus ausente'; return 1; }
+warp_start(){ case ${WARP_MODE:-auto} in
+    usque) usque_start; return $?;;
+    warp-plus) warp_plus_start; return $?;;
+    *) if warp_installed; then warp_plus_start && return 0
+         usque_installed && { log 'warp: paso a usque (MASQUE)'; usque_start && return 0; }
+         [ -n "$EGRESS_ERR" ] || EGRESS_ERR='warp-plus ausente'; log "warp: $EGRESS_ERR"; return 1
+       elif usque_installed; then usque_start; return $?
+       else log 'warp-plus ausente'; EGRESS_ERR='warp sin motor (oci --install-warp o --install-usque)'; return 1; fi;;
+  esac; }
+warp_plus_start(){ warp_installed || { log 'warp-plus ausente'; EGRESS_ERR='warp-plus ausente'; return 1; }
   ROUTE_OWNED=1
   [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; return 0; }
+  warp_running && [ "$(warp_engine)" = usque ] && warp_stop
   mkdir -p "$STATE_DIR"
   if ! warp_running; then : > "$STATE_DIR/warp.log"; warp_extra_args
     local wwait=${WARP_WAIT:-20}; [ "$wwait" -ge 5 ] 2>/dev/null || wwait=20
-    warp-plus -b "127.0.0.1:$WARP_PORT" -4 "${WEXTRA[@]}" >>"$STATE_DIR/warp.log" 2>&1 & local wp=$!; echo "$wp" > "$STATE_DIR/warp.pid"
+    warp-plus -b "127.0.0.1:$WARP_PORT" -4 "${WEXTRA[@]}" >>"$STATE_DIR/warp.log" 2>&1 & local wp=$!; echo "$wp" > "$STATE_DIR/warp.pid"; printf 'warp-plus\n' > "$STATE_DIR/warp.engine"
     local i; for ((i=0;i<wwait;i++)); do port_open "$WARP_PORT" && break; kill -0 "$wp" 2>/dev/null || break; sleep 1; done
-    if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid"
+    if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid" "$STATE_DIR/warp.engine"
       EGRESS_ERR=$(warp_why); [ -n "$EGRESS_ERR" ] || EGRESS_ERR='warp-plus no abrio el puerto'
       log "warp no abrio puerto: $EGRESS_ERR"; return 1; fi; fi
   warp_bridge || { EGRESS_ERR='privoxy no disponible'; log 'warp sin puente privoxy'; return 1; }
   PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; sleep 2
   local t; t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { EGRESS_ERR='la ruta no sale por WARP (trace sin warp=on)'; log 'warp no activo'; return 1; }
   gateway_ok || { EGRESS_ERR='gateway sin respuesta'; return 1; }; }
-warp_rotate(){ EGRESS_ERR=""; warp_stop; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"; sleep 1; warp_start; }
+# warp_rotate: nueva identidad. warp-plus: borra su cache (nuevo registro). usque: borra usque.json (nuevo MASQUE).
+warp_rotate(){ EGRESS_ERR=""; local eng; eng=$(warp_engine)
+  warp_stop; [ -n "$eng" ] || eng=warp-plus; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"
+  if [ "$eng" = usque ] || [ "${WARP_MODE:-auto}" = usque ]; then rm -f "$(usque_cfg)"; fi
+  sleep 1; warp_start; }
 tor_running(){ port_open "$TOR_SOCKS_PORT"; }
 tor_start(){ EGRESS_ERR=""; need_cmd tor || { EGRESS_ERR='falta tor'; return 1; }; need_cmd privoxy || { EGRESS_ERR='falta privoxy'; return 1; }
   ROUTE_OWNED=1
@@ -262,7 +324,7 @@ proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 budget=60 deadline remaini
       [ "$code" = 000 ] || [ -z "$code" ] && continue; fi
     PROXY_URL="http://$p"; return 0; done <<< "$list"
   EGRESS_ERR="ningun proxy respondio ($tries probados)"; log "proxy_pick: $EGRESS_ERR"; return 1; }
-method_installed(){ case $1 in WARP) warp_installed;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; NONE) return 0;; *) return 1;; esac; }
+method_installed(){ case $1 in WARP) case ${WARP_MODE:-auto} in usque) usque_installed;; *) warp_installed || usque_installed;; esac;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; NONE) return 0;; *) return 1;; esac; }
 now_ms(){ local t; t=$(date +%s%3N 2>/dev/null); [[ $t =~ ^[0-9]{13,}$ ]] && { printf '%s' "$t"; return 0; }; printf '%s000' "$(date +%s)"; }
 method_ms(){ local v; v=$(cat "$STATE_DIR/method_$1.ms" 2>/dev/null); [[ $v =~ ^[0-9]+$ ]] && printf '%s' "$v"; }
 # auto_pick: la ruta instalada mas rapida segun la ultima medicion; vacio = ninguna medida aun.
@@ -463,7 +525,8 @@ egress_new(){ hunt_new; }
 rotar(){ case $EGRESS in AUTO|ASK) egress_auto WARP TOR PROXY;; *) egress_new;; esac; }
 setup_all(){ ensure_deps; declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet
   FORCE="$FORCE" ob_install "${TARGET_VER:-}" || return 1
-  warp_installed || { say info 'WARP no instalado: instalando...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP instalado'; } || say warn 'WARP no instalado; seguira con Tor y proxies.'; }
+  warp_installed || { say info 'WARP no instalado: instalando warp-plus...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP (warp-plus) instalado'; } || say warn 'warp-plus no instalado; seguire con Tor y proxies.'; }
+  usque_installed || { say info 'Instalando usque (WARP MASQUE)...'; install_usque && { log 'usque instalado'; say ok 'WARP (usque) instalado'; } || say warn 'usque no instalado (opcional).'; }
   [ -n "$OCI_SELF" ] && [ -f "$OCI_SELF" ] && { cp -f "$OCI_SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null; }
   [ -n "$OCB_LIB" ] && [ -f "$OCB_LIB" ] && { mkdir -p "$HOME/.opencode"; cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null; }
   modes_self_install; maint_self_install
@@ -512,11 +575,13 @@ status_menu(){ local st
   while :; do reset_items
     st=$([ -x "$REAL_BIN" ] && echo "instalado $(installed_version)" || echo 'no instalado')
     item 'opencode' "$st" 'Binario y parche.'; item 'glibc' "$(find_loader >/dev/null && echo ok || echo ausente)" 'Loader.'
-    item 'WARP' "$(warp_installed && echo instalado || echo no)" 'Enter para instalar.'
+    item 'WARP' "$(warp_engine_desc)" 'Enter para instalar lo que falte.'
     item 'Shim' "$([ -f "$SHIM" ] && echo ok || echo ausente)" 'Seccomp.'
     item 'Lanzador' "$([ -f "$WRAP" ] && echo ok || echo ausente)" "$WRAP"; item 'Volver' '' ''
     SEL=0; menu Estado; [ "$MRES" -lt 0 ] && return 0
-    case $MRES in 2) warp_installed && say ok 'ya esta' || { install_warp && say ok instalado || say err fallo; }; pause;; 5) return 0;; *) pause;; esac; done; }
+    case $MRES in 2) warp_install_missing && say ok 'ya esta' || say err fallo; pause;; 5) return 0;; *) pause;; esac; done; }
+warp_engine_desc(){ local d=''; warp_installed && d='warp-plus'; usque_installed && d="${d:+$d + }usque"; printf '%s' "${d:-no}"; }
+warp_install_missing(){ local r=0; warp_installed || { install_warp || r=1; }; usque_installed || { install_usque || r=1; }; return $r; }
 settings_menu(){ local i idx=()
   while :; do reset_items; idx=()
     for i in "${!SK[@]}"; do [ "${SG[i]}" = Logs ] && continue; item "${SL[i]}" "${!SK[i]}" "${SH[i]}"; idx+=("$i"); done
@@ -575,6 +640,7 @@ home(){ local st mb
     load_cfg; done; }
 doctor(){ local r=0 m; ob_doctor; r=$?
   warp_installed && printf '  ok      warp-plus\n' || printf '  aviso   warp-plus ausente (oci --install-warp)\n'
+  usque_installed && printf '  ok      usque (%s)\n' "${USQUE_MODE:-http-proxy}${USQUE_HTTP2:+ http2}" || printf '  aviso   usque ausente (oci --install-usque)\n'
   for m in tor privoxy gzip; do need_cmd "$m" || printf '  aviso   %s ausente\n' "$m"; done
   if declare -F md_count >/dev/null 2>&1; then printf '  ok      modos: %s/%s instalados%s\n' "$(md_installed_count)" "$(md_count)" "${OC_MODE:+ (por defecto: $OC_MODE)}"
   else printf '  aviso   modos: falta bin/modes.sh\n'; fi
@@ -603,6 +669,7 @@ oci $VERSION - OpenCode Infinite para Termux (nativo)
   oci --install-dev  instala/actualiza desde el repo clonado
   oci --preset NAME  WARP|TOR|PROXY|NONE
   oci --install-warp instala warp-plus
+  oci --install-usque instala usque (WARP MASQUE)
   oci --fix-seccomp  instala el shim
   oci --target VER   version concreta
   oci --force        reinstala
@@ -623,7 +690,7 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     -h|--help) print_help; exit 0;; -V|--version) echo "$VERSION"; exit 0;;
     --auto) OPT_AUTO=1;; --quiet) OPT_QUIET=1;; --dry-run) DRY=1;; --force) FORCE=1;; --skip-checksum) SKIP_SUM=1;;
     --new-ip) NEWIP=1;; --target) TARGET_VER=${2:-}; shift;;
-    --install|--update|--repair|--doctor|--install-warp|--fix-seccomp|--uninstall|--status) ACTION=$1;;
+    --install|--update|--repair|--doctor|--install-warp|--install-usque|--fix-seccomp|--uninstall|--status) ACTION=$1;;
     --modes) shift; MODES=1; while [ $# -gt 0 ]; do case $1 in -*) break;; *) MA+=("$1"); shift;; esac; done; break;;
     --backup) ACTION=--backup;;
     --restore) shift; if [ $# -gt 0 ]; then case $1 in -*) ;; *) RESTORE=$1; shift;; esac; fi; ACTION=--restore;;
@@ -647,6 +714,7 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     --log) have_maint || { say err 'falta bin/maint.sh; reinstala con el instalador'; exit 1; }
       log_show "${LOGN:-40}"; exit 0;;
     --install-warp) install_warp && { say ok instalado; exit 0; }; exit 1;;
+    --install-usque) install_usque && { say ok instalado; exit 0; }; exit 1;;
     --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
     --uninstall) declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci" "$PREFIX/bin/opencode-warp" "$PREFIX/bin/opencode-tor" "$PREFIX/bin/opencode-proxy"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
     --status) status_menu; exit 0;; esac

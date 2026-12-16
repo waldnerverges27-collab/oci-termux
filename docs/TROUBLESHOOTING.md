@@ -83,3 +83,10 @@ si la ruta no levanta, dicen el motivo y salen con código 1.
 `warp-plus` tampoco levanta, casi siempre es UDP bloqueado por la red: `oci` lo avisa al final de
 la ronda y conviene probar `oci --preset TOR`, otra Wi-Fi/datos, o `WARP_EXTRA="--scan"`.
 `--cfon --country US` mete Psiphon detrás de WARP pero usa más tiempo y datos.
+
+**WARP no completa el túnel (UDP bloqueado)** — 2.6.0 añade un segundo motor de WARP que va
+por TCP: `oci --install-usque` y `WARP_MODE=usque` (o deja `auto`, que prueba `warp-plus` y
+luego `usque`). `USQUE_HTTP2=1` usa HTTP/2 sobre TCP 443; `USQUE_HTTP2=0` usa QUIC/UDP. Su
+identidad MASQUE vive en `~/.config/opencode-infinite/usque.json`; rotar la borra y registra
+otra. En redes que bloquean UDP, `usque` por HTTP/2 es la ruta WARP más probable que funcione;
+si tampoco, `oci --preset TOR` o `PROXY`.

@@ -163,6 +163,34 @@ t 'crash_retry: NONE no reintenta' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk2" XDG_
 t 'write_cmd instala accesos directos' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk3" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx2" OCUI_COLOR=off bash -c ". ./bin/oci.sh; mkdir -p \"\$STATE_DIR\"; touch \"\$STATE_DIR/oci.sh\"; write_cmd" && [ -x "$WRX/pfx2/bin/opencode-tor" ] && grep -q -- "--preset TOR" "$WRX/pfx2/bin/opencode-tor" && [ -x "$WRX/pfx2/bin/opencode-proxy" ]'
 t 'OC_OTHER_WINDOW en ajustes' 'grep -q "add_set OC_OTHER_WINDOW" bin/oci.sh'
 
+
+# regresion 2.6.0: WARP por MASQUE (usque) como motor alterno, y arranque por HTTP/2 (TCP) si UDP esta bloqueado
+UB="$TMPD/ubin"; mkdir -p "$UB"
+cat > "$UB/usque" <<'EOU'
+#!/usr/bin/env bash
+for a in "$@"; do case $a in register) cfg=""; while [ $# -gt 1 ]; do [ "$1" = -c ] && cfg=$2; shift; done
+  printf '{"private_key":"x","id":"y"}\n' > "$cfg"; echo "Successful registration" >> "${cfg%/*}/usque.log"; exit 0;; esac; done
+echo "failed to connect to endpoint: context deadline exceeded" >> "${PWD}/usque.log"; exit 1
+EOU
+chmod 755 "$UB/usque"
+USQSH="$TMPD/usq.sh"
+cat > "$USQSH" <<'EOS'
+#!/usr/bin/env bash
+env PATH="$UB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$TMPD/usq" XDG_CONFIG_HOME="$TMPD/xdg" PREFIX="$TMPD/usqpfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; WARP_PORT=18086; WARP_WAIT=5; . '"$1" >"$TMPD/usq.out" 2>&1
+EOS
+usqsh(){ local f; f=$(mktemp "$TMPD/usq.XXXX"); printf '%s\n' "$1" > "$f"; UB="$UB" TMPD="$TMPD" bash "$USQSH" "$f"; cat "$TMPD/usq.out"; }
+t 'usque: registra y falla al abrir puerto con motivo' 'usqsh "WARP_MODE=usque; EGRESS=WARP; warp_start || echo ERR=\$EGRESS_ERR" | grep -q "ERR=usque no abrio el puerto: .*failed to connect"'
+t 'usque: register crea usque.json' '[ -s "$TMPD/usq/usque.json" ] && grep -q private_key "$TMPD/usq/usque.json"'
+t 'usque: no deja warp.pid' '[ ! -e "$TMPD/usq/warp.pid" ] && [ ! -e "$TMPD/usq/warp.engine" ]'
+t 'usque: DRY no arranca' 'usqsh "DRY=1; WARP_MODE=usque; EGRESS=WARP; warp_start && echo PU=\$PROXY_URL" | grep -qx "PU=http://127.0.0.1:18086"'
+t 'usque: method_installed WARP' 'usqsh "WARP_MODE=usque; method_installed WARP && echo MI" | grep -qx MI'
+t 'usque: WARP_MODE warp-plus ignora usque' 'usqsh "WARP_MODE=warp-plus; EGRESS=WARP; warp_start 2>&1 || echo ERR=\$EGRESS_ERR" | grep -q "ERR=warp-plus ausente"'
+t 'usque: auto cae a usque si no hay warp-plus' 'usqsh "WARP_MODE=auto; EGRESS=WARP; warp_start 2>&1 || echo ERR=\$EGRESS_ERR" | grep -q "ERR=usque no abrio"'
+t 'usque: rotate con motor usque registra identidad nueva' 'rm -f "$TMPD/usq/launcher.log"; usqsh "warp_stop; echo usque > \$STATE_DIR/warp.engine; echo {} > \$STATE_DIR/usque.json; warp_rotate >/dev/null 2>&1; echo RC=\$?" | grep -qx RC=1 && grep -q "usque: registrando identidad MASQUE" "$TMPD/usq/launcher.log"'
+t 'usque: rotate con motor warp-plus conserva usque.json' 'usqsh "warp_stop; echo {} > \$STATE_DIR/usque.json; warp_rotate >/dev/null 2>&1; [ -e \$STATE_DIR/usque.json ] && echo KP" | grep -qx KP'
+t 'oci --install-usque en help' 'OCI_STATE="$TMPD" bash ./bin/oci.sh --help | grep -q -- --install-usque'
+t 'usque: start no usa WARP_EXTRA' '! sed -n "/^usque_start()/,/^  gateway_ok/p" bin/oci.sh | grep -q WEXTRA'
+
 printf '\n[modos]\n'
 MODT="$TMPD/modes"; mkdir -p "$MODT"
 modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }
@@ -298,7 +326,7 @@ printf 'viejo modos\n' > "$DS/modes.sh"; printf 'viejo maint\n' > "$DS/maint.sh"
 cp bin/oci.sh bin/modes.sh bin/maint.sh bin/ocb.sh bin/ui.sh "$DR/bin/"
 printf 'ob_install(){ return 0; }\nob_tools(){ return 0; }\nensure_glibc(){ return 0; }\n' >> "$DR/bin/ocb.sh"
 ln=$(grep -n 'if \[ -z "${OCI_NO_MAIN:-}" \]' "$DR/bin/oci.sh" | head -n1 | cut -d: -f1)
-{ head -n $(( ln - 1 )) "$DR/bin/oci.sh"; printf 'ensure_deps(){ return 0; }\ninstall_warp(){ return 1; }\nob_install(){ return 0; }\n'; tail -n +$ln "$DR/bin/oci.sh"; } > "$DR/bin/oci.new" && mv -f "$DR/bin/oci.new" "$DR/bin/oci.sh"
+{ head -n $(( ln - 1 )) "$DR/bin/oci.sh"; printf 'ensure_deps(){ return 0; }\ninstall_warp(){ return 1; }\ninstall_usque(){ return 1; }\nob_install(){ return 0; }\n'; tail -n +$ln "$DR/bin/oci.sh"; } > "$DR/bin/oci.new" && mv -f "$DR/bin/oci.new" "$DR/bin/oci.sh"
 env HOME="$DH" OCI_STATE="$DS" XDG_CONFIG_HOME="$XQ" PREFIX="$TMPD/devpfx" TMPDIR="$TMPD/tmp" OCUI_COLOR=off OCI_ASCII=1 OCI_NO_ANIM=1 OCI_MODES_DIR="$TMPD/devmodes" bash "$DR/bin/oci.sh" --install-dev >/dev/null 2>&1
 t 'oci --install-dev copia motor' 'grep -q "^VERSION=\"2\." "$DS/oci.sh" && [ "$(wc -l < "$DS/oci.sh")" -gt 100 ]'
 t 'oci --install-dev guarda .bak' '[ -f "$DS/oci.sh.bak" ] && grep -q "viejo motor" "$DS/oci.sh.bak"'

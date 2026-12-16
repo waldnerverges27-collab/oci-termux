@@ -23,7 +23,9 @@ desechable y reanuda la misma conversación, sin `continue` visible.
 funciona; `ASK` pregunta la ruta al abrir sesión. Cada ruta guarda su tiempo medido y `AUTO`
 empieza por la más rápida. WARP usa `warp-plus`: WireGuard en espacio de usuario, sin TUN ni
 root (no `warp-cli`/`warp-svc`, que no existen en Termux). Rotar es borrar la identidad y
-rearrancar. Con `WARP_EXTRA` se le pasan `--scan`, `--gool` o `--cfon --country XX`.
+rearrancar. Con `WARP_EXTRA` se le pasan `--scan`, `--gool` o `--cfon --country XX`. Si la red
+bloquea UDP, `oci --install-usque` añade WARP por MASQUE (Cloudflare) sobre TCP 443; `AUTO`
+prueba `warp-plus` y cae a `usque`.
 
 ## Comandos
 
