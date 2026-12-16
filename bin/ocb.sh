@@ -30,6 +30,13 @@ unset _u
 ob_say(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s\n' "$*"; else printf '%s\n' "$*"; fi; }
 ob_raw(){ printf '%s\n' "$*"; }
 ob_die(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s%s%s %s\n' "$UI_RD" "$UI_NO" "$UI_RST" "$*" >&2; else printf '\033[31m%s\033[0m\n' "$*" >&2; fi; return 1; }
+# ejecuta un binario glibc SIN pasar LD_LIBRARY_PATH a utilidades de bionic (timeout, env, sh):
+# en Termux el linker de Android encuentra el libc.so (script de enlace) de glibc y falla con
+# "bad ELF magic" (codigo 1). Por eso LD_LIBRARY_PATH viaja DENTRO del env solo al binario final.
+ob_exec_bin(){ local bin=$1; shift
+  local -a envs=("TMPDIR=${TMP:-/tmp}")
+  [ -f "$SHIM" ] && envs+=("LD_PRELOAD=$SHIM")
+  env -u LD_LIBRARY_PATH -u LD_PRELOAD timeout 90 env -u LD_PRELOAD "${envs[@]}" LD_LIBRARY_PATH="$GLIBC_LIB" "$bin" "$@"; }
 ob_tools(){ local m miss=()
   for m in curl tar dd od wc gzip; do command -v "$m" >/dev/null || miss+=("$m"); done
   [ ${#miss[@]} -eq 0 ] || { ob_die "faltan herramientas: ${miss[*]}"; return 1; }; }
@@ -170,6 +177,7 @@ if [ "\${1:-}" = upgrade ]; then shift; exec bash "\$INST" --update "\$@"; fi
 [ -x "\$REAL" ] || { echo "opencode no instalado. Ejecuta: oci --repair" >&2; exit 1; }
 export TMPDIR="\${TMPDIR:-$TMP}"
 unset LD_PRELOAD
+unset LD_LIBRARY_PATH
 $pre
 run(){ env LD_LIBRARY_PATH="$GLIBC_LIB" TMPDIR="\$TMPDIR" LD_PRELOAD="\${LD_PRELOAD:-}" "\$REAL" "\$@"; }
 run "\$@"; rc=\$?
@@ -185,13 +193,15 @@ EOF
   chmod 755 "$WRAP"
   printf '#!/bin/sh\nexec "%s" "$@"\n' "$WRAP" > "$WRAP2"; chmod 755 "$WRAP2"
   cp -f "$WRAP" "$OC_HOME/bin/opencode"; chmod 755 "$OC_HOME/bin/opencode"; }
-sanity(){ local out rc pre=()
-  [ -f "$SHIM" ] && pre=(LD_PRELOAD="$SHIM")
-  out=$(env -u LD_PRELOAD "${pre[@]}" LD_LIBRARY_PATH="$GLIBC_LIB" TMPDIR="$TMP" timeout 90 "$REAL_BIN" --version 2>&1); rc=$?
+sanity(){ local out rc
+  out=$(ob_exec_bin "$REAL_BIN" --version 2>&1); rc=$?
+  OB_SANITY_OUT="$out"
   printf '%s' "$out" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' && return 0
-  [ "$rc" = 159 ] && [ "${#pre[@]}" -eq 0 ] && return 159
+  [ "$rc" = 159 ] && [ ! -f "$SHIM" ] && return 159
   [ "$rc" = 0 ] && return 0
   return $rc; }
+ob_sanity_err(){ [ -n "${OB_SANITY_OUT:-}" ] || return 0
+  printf '%s\n' "$OB_SANITY_OUT" | head -n 6 | sed 's/^/       /' >&2; }
 ob_install(){ local ver=${1:-} cur
   ob_tools || return 1; ensure_glibc || return 1
   [ -n "$ver" ] || ver=$(resolve_version)
@@ -217,7 +227,7 @@ ob_install(){ local ver=${1:-} cur
       sanity; r=$?
       if [ "$OB_UI" = 1 ]; then case $r in 0) ui_spin_done;; *) ui_spin_fail "codigo $r";; esac; fi
     fi; fi
-  if [ "$r" != 0 ]; then ob_die "no arranca (codigo $r)."
+  if [ "$r" != 0 ]; then ob_die "no arranca (codigo $r)."; ob_sanity_err
     if [ "$had_prev" = 1 ]; then mv -f "$REAL_BIN.prev" "$REAL_BIN"; ob_say 'restaurada la anterior.'; else rm -f "$REAL_BIN"; fi
     return 1; fi
   printf '%s\n' "$ver" > "$VER_FILE"
@@ -240,7 +250,7 @@ ob_repair(){ local loader ok=0 ver
   ensure_shim && ok=$((ok+1)); write_wrapper; ok=$((ok+1))
   ver=$(installed_version); [ -n "$ver" ] || { ver=$(resolve_version); [ -n "$ver" ] && printf '%s\n' "$ver" > "$VER_FILE"; }
   sanity; local r=$?
-  if [ "$r" != 0 ]; then ob_say "sigue sin arrancar ($r): reinstalando"; FORCE=1 ob_install "$ver" || return 1; fi
+  if [ "$r" != 0 ]; then ob_say "sigue sin arrancar ($r): reinstalando"; FORCE=1 ob_install "$ver" || { ob_sanity_err; return 1; }; fi
   ob_say "reparado ($ok correcciones)"; }
 ob_uninstall(){ rm -f "$WRAP" "$WRAP2" "$OC_HOME/bin/opencode" "$SHIM" "$VER_FILE" "$REAL_BIN" "$REAL_BIN.prev" "$INST"; rm -rf "$OC_HOME/libexec"; ob_say 'opencode eliminado.'; }
 ob_doctor(){ local r=0 p

@@ -11,7 +11,13 @@ Manual: `oci --fix-seccomp`.
 
 **TUI negra** — falta `TMPDIR`; el lanzador lo pone.
 
-**`bad ELF magic`** — exportaste `LD_LIBRARY_PATH`; `unset LD_LIBRARY_PATH`.
+**`bad ELF magic`** — exportaste `LD_LIBRARY_PATH`; `unset LD_LIBRARY_PATH`. El lanzador y el
+instalador ya lo aíslan: `LD_LIBRARY_PATH` solo se pasa al binario de opencode, nunca a
+utilidades de bionic (`timeout`, `env`, `sh`).
+
+**"probando arranque - codigo 1"** (corregido en 2.2.1) — `sanity()` pasaba `LD_LIBRARY_PATH` a
+`timeout`; en Termux eso mata `timeout` con `bad ELF magic` antes de ejecutar opencode. Si ves
+este error con una versión vieja: reinstala con el instalador actual y luego `oci --doctor`.
 
 **WARP no levanta** — `oci --install-warp`. Un 429 de Cloudflare pide esperar 15 min.
 
