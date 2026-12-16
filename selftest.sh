@@ -96,6 +96,31 @@ wrot2 "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" > "$WRX/otun" 2>&1
 t 'WARP sin tunel da pista al final' 'grep -q "WARP no completa el tunel" "$WRX/otun"'
 t 'pista WARP solo una vez' '[ "$(grep -c "WARP no completa el tunel" "$WRX/otun")" = 1 ]'
 t 'egress_up limpia EGRESS_ERR' 'wrot2 "EGRESS_ERR=viejo; EGRESS=NONE; egress_up; [ -z \"\$EGRESS_ERR\" ]"'
+# regresion 2.4.4: egress_auto con avance y fin claro (PROXY -> NONE sin colgarse)
+WRB3="$TMPD/wbin3"; mkdir -p "$WRB3"
+printf '#!/usr/bin/env bash\necho "time=x level=ERROR msg=\\"connection test failed\\""\nexit 1\n' > "$WRB3/warp-plus"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WRB3/tor"
+cat > "$WRB3/curl" <<'EOC'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do [[ $a == http* ]] && url=$a; done
+if [[ $url == *cdn-cgi/trace* ]]; then sleep 0.3; exit 1; fi
+if [[ $url == *proxyscrape* ]]; then for i in 1 2 3 4 5; do echo "10.0.0.$i:8080"; done; exit 0; fi
+exit 1
+EOC
+chmod 755 "$WRB3/warp-plus" "$WRB3/tor" "$WRB3/curl"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WRB3/privoxy"; chmod 755 "$WRB3/privoxy"
+arot(){ env PATH="$WRB3:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=AUTO; ROTATE_TRIES_MAX=1; ROTATE_COOLDOWN=0; TOR_BOOTSTRAP_WAIT=2; PROXY_TRY_MAX=5; PROXY_PROBE_TIMEOUT=1; PROXY_LIST_URL="https://api.proxyscrape.com/v4/free-proxy-list/get?x=1"; '"$1"; }
+arot 'egress_auto WARP TOR PROXY NONE; echo "rc=$? EGRESS=$EGRESS"' > "$WRX/auto1" 2>&1
+t 'auto: WARP avisa UDP' 'grep -q "WARP no completa el tunel" "$WRX/auto1"'
+t 'auto: TOR pasa de ruta' 'grep -q "TOR no consigue circuito" "$WRX/auto1"'
+t 'auto: PROXY cuenta avance' 'grep -q "probando proxies: 5/5" "$WRX/auto1"'
+t 'auto: PROXY sin salida no repite ronda' '[ "$(grep -c "Probando ruta PROXY" "$WRX/auto1")" = 1 ] && [ "$(grep -c "rotando..." "$WRX/auto1")" = 3 ]'
+t 'auto: cae a NONE con aviso' 'grep -q "uso conexion directa (NONE)" "$WRX/auto1" && grep -q "^rc=0 EGRESS=NONE" "$WRX/auto1"'
+arot 'egress_auto WARP TOR PROXY; echo "rc=$? EGRESS=$EGRESS PM=$PROBE_MODE"' > "$WRX/auto2" 2>&1
+t 'auto sin NONE dice sin ruta' 'grep -q "^rc=1 EGRESS=PROXY" "$WRX/auto2"'
+t 'auto resetea PROBE_MODE' 'grep -q " PM=0$" "$WRX/auto2"'
+t 'auto: presupuesto PROXY 30s en sondeo' 'grep -q "budget=30" bin/oci.sh'
 printf '\n[modos]\n'
 MODT="$TMPD/modes"; mkdir -p "$MODT"
 modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }
