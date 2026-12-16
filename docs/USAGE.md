@@ -29,6 +29,10 @@ sesión. `WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siemp
 reintenta y se rinde. TLS roto: descarta. `auth.json`: copia y restaura. Caída: 2 reintentos
 (después se rinde). Actualización fallida: rollback del binario y de la versión.
 
+Si una rotación falla, el mensaje incluye el motivo (error de `warp-plus`, puente privoxy,
+trace sin `warp=on`, gateway). Un `429` de Cloudflare corta la ronda al primer intento: espera
+unos 15 minutos antes de rotar otra vez.
+
 ## Ajustes útiles
 
 `PROBE` (gasta cupo), `TARGET_COUNTRY`, `AUTO_ROTATE`, `ROTATE_STOP_COUNT`, `WATCH`.

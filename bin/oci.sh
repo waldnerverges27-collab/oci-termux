@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.4.1"
+VERSION="2.4.2"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -39,7 +39,7 @@ done
 unset _cand
 [ -n "$MAINT_LIB" ] && . "$MAINT_LIB"
 have_maint(){ declare -F backup_create >/dev/null 2>&1; }
-ROUTE_OWNED=0
+ROUTE_OWNED=0; EGRESS_ERR=""
 PAT_ROTATE_DEF='usage limit|out of usage|insufficient credits|payment required|free_limit|free-limit|free usage|ip (is )?blocked|blocked ip|403.*region|region.*403'
 PAT_ASK_DEF='rate limit|rate_limit_exceeded|too many requests|status(Code)?[=: ]*429|HTTP 429'
 PAT_NOOP_DEF='compaction|context length exceeded|context_length_exceeded|maximum context|model not found|invalid model|ProviderModelNotFound|content filter|content policy|content_policy'
@@ -165,23 +165,39 @@ install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)
   [ -n "$b" ] || return 1
   mv -f "$b" "$WARP_BIN"; chmod 755 "$WARP_BIN"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; log 'warp-plus instalado'; }
 warp_running(){ port_open "$WARP_PORT"; }
+# Lee /proc/PID/cmdline sin ruido: bash aplica las redirecciones de izquierda a derecha,
+# asi que 2>/dev/null va ANTES de < para callar el aviso si el pid ya murio.
+pid_cmdline(){ local p=${1:-}
+  [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] && [ -r "/proc/$p/cmdline" ] || return 1
+  tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline"; }
+# Ultimo motivo de error de warp.log, en una linea corta.
+warp_why(){ local l
+  l=$(grep -E 'level=(ERROR|FATAL)' "$STATE_DIR/warp.log" 2>/dev/null | tail -n1 | sed -E 's/.*msg="?//; s/"[[:space:]]*$//; s/[[:space:]]+$//')
+  printf '%s' "${l:0:120}"; }
 warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null)
-  [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qaF warp-plus && kill "$p" 2>/dev/null
+  [ -n "$p" ] && pid_cmdline "$p" | grep -qaF warp-plus && kill "$p" 2>/dev/null
   rm -f "$STATE_DIR/warp.pid"
   p=$(cat "$STATE_DIR/privoxy-warp.pid" 2>/dev/null)
-  [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qaF "privoxy-warp.conf" && kill "$p" 2>/dev/null
+  [ -n "$p" ] && pid_cmdline "$p" | grep -qaF "privoxy-warp.conf" && kill "$p" 2>/dev/null
   rm -f "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_PORT" down 5 || true; }
 warp_bridge(){ printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$WARP_HTTP_PORT" "$WARP_PORT" > "$STATE_DIR/privoxy-warp.conf"
   port_open "$WARP_HTTP_PORT" && return 0; need_cmd privoxy || return 1
   privoxy --no-daemon "$STATE_DIR/privoxy-warp.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_HTTP_PORT" up 10; }
-warp_start(){ warp_installed || { log 'warp-plus ausente'; return 1; }
+warp_start(){ warp_installed || { log 'warp-plus ausente'; EGRESS_ERR='warp-plus ausente'; return 1; }
   ROUTE_OWNED=1
   [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; return 0; }
   mkdir -p "$STATE_DIR"
-  if ! warp_running; then : > "$STATE_DIR/warp.log"; warp-plus -b "127.0.0.1:$WARP_PORT" -4 >>"$STATE_DIR/warp.log" 2>&1 & echo $! > "$STATE_DIR/warp.pid"; port_wait "$WARP_PORT" up 25 || { log 'warp no abrio puerto'; return 1; }; fi
-  warp_bridge || return 1; PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; sleep 2
-  local t; t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { log 'warp no activo'; return 1; }; gateway_ok; }
-warp_rotate(){ warp_stop; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"; sleep 1; warp_start; }
+  if ! warp_running; then : > "$STATE_DIR/warp.log"
+    warp-plus -b "127.0.0.1:$WARP_PORT" -4 >>"$STATE_DIR/warp.log" 2>&1 & local wp=$!; echo "$wp" > "$STATE_DIR/warp.pid"
+    local i; for ((i=0;i<25;i++)); do port_open "$WARP_PORT" && break; kill -0 "$wp" 2>/dev/null || break; sleep 1; done
+    if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid"
+      EGRESS_ERR=$(warp_why); [ -n "$EGRESS_ERR" ] || EGRESS_ERR='warp-plus no abrio el puerto'
+      log "warp no abrio puerto: $EGRESS_ERR"; return 1; fi; fi
+  warp_bridge || { EGRESS_ERR='privoxy no disponible'; log 'warp sin puente privoxy'; return 1; }
+  PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; sleep 2
+  local t; t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { EGRESS_ERR='la ruta no sale por WARP (trace sin warp=on)'; log 'warp no activo'; return 1; }
+  gateway_ok || { EGRESS_ERR='gateway sin respuesta'; return 1; }; }
+warp_rotate(){ EGRESS_ERR=""; warp_stop; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"; sleep 1; warp_start; }
 tor_running(){ port_open "$TOR_SOCKS_PORT"; }
 tor_start(){ need_cmd tor || return 1; need_cmd privoxy || return 1
   ROUTE_OWNED=1
@@ -194,9 +210,9 @@ tor_start(){ need_cmd tor || return 1; need_cmd privoxy || return 1
   PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; ROUTE_OWNED=1
   curl -s -m 30 -x "$PROXY_URL" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || return 1; }
 tor_stop(){ local tp pp; tp=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
-  [ -n "$tp" ] && tr '\0' ' ' < "/proc/$tp/cmdline" 2>/dev/null | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
+  [ -n "$tp" ] && pid_cmdline "$tp" | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
   pp=$(cat "$STATE_DIR/privoxy.pid" 2>/dev/null)
-  [ -n "$pp" ] && tr '\0' ' ' < "/proc/$pp/cmdline" 2>/dev/null | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
+  [ -n "$pp" ] && pid_cmdline "$pp" | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
 proxy_pick(){ local raw list p tries=0 deadline=$((SECONDS + 60)) remaining
   if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL" 2>/dev/null); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" 2>/dev/null | head -c 1048576); fi
   list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
@@ -212,7 +228,7 @@ egress_up(){ PROXY_URL=""
   case $EGRESS in AUTO|ASK) egress_up_auto;; WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; NONE) return 0;; *) return 1;; esac; }
 egress_up_auto(){ local m; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { log 'egress: directo'; return 0; }; egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
-egress_rotate(){ PROXY_URL=""; case $EGRESS in WARP) warp_rotate;; TOR) tor_stop; tor_start;; PROXY) proxy_pick;; *) return 1;; esac; }
+egress_rotate(){ PROXY_URL=""; EGRESS_ERR=""; case $EGRESS in WARP) warp_rotate;; TOR) tor_stop; tor_start;; PROXY) proxy_pick;; *) return 1;; esac; }
 egress_auto(){ local m
   for m in "$@"; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { PROXY_URL=""; return 0; }
@@ -247,7 +263,9 @@ hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="
   for ((i=1;i<=tries;i++)); do
     [ "$goal" = 1 ] && [ $(( $(date +%s) - start )) -gt $(( TARGET_MINUTES * 60 )) ] && return 1
     [ "${OPT_QUIET:-0}" = 1 ] || printf '\n  [%d/%d] rotando...\n' "$i" "$tries"
-    egress_rotate || { say warn '  rotacion fallida'; sleep "$interval"; continue; }
+    egress_rotate || { say warn "  rotacion fallida${EGRESS_ERR:+: $EGRESS_ERR}"
+      if [[ ${EGRESS_ERR:-} == *429* ]]; then say warn '  Cloudflare 429: espera ~15 min antes de volver a rotar.'; return 1; fi
+      sleep "$interval"; continue; }
     end=$(( SECONDS + 20 ))
     while :; do t=$(trace_get); ip=$(printf '%s' "$t" | sed -n 's/^ip=//p'); gl=$(printf '%s' "$t" | sed -n 's/^loc=//p'); [ -n "$ip" ] && break; [ "$SECONDS" -ge "$end" ] && break; sleep 1; done
     [ -n "$ip" ] || { say warn '  sin respuesta'; sleep "$interval"; continue; }
@@ -313,7 +331,7 @@ run_session(){ local folder=$1; shift; local cont="" start rc wpid retries=0
   [ -d "$folder" ] || { say err "no existe: $folder"; return 1; }
   printf '%s' "$folder" > "$LAST_FOLDER"
   declare -F modes_export >/dev/null 2>&1 && modes_export
-  [ "$ROUTE_READY" != 1 ] && ! egress_up && { say err "$EGRESS no levanto."; return 1; }
+  [ "$ROUTE_READY" != 1 ] && ! egress_up && { say err "$EGRESS no levanto${EGRESS_ERR:+: $EGRESS_ERR}."; return 1; }
   while :; do rm -f "$LIMIT_FLAG" "$ASK_FLAG" "$STATE_DIR/watch.stopped"; token_guard; export_proxy; start=$(date +%s); wpid=""
     [ "$WATCH" = 1 ] && { watch_log "$start" & wpid=$!; }
     ( cd "$folder" && echo $BASHPID > "$OC_PIDS" && exec "$WRAP" ${cont:+-c} "$@" ); rc=$?
@@ -534,7 +552,7 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     if [ ${#MA[@]} -eq 0 ]; then modes_cli menu; else modes_cli "${MA[@]}"; fi; exit $?; fi
   SEL=0; MRES=0; ROUTE_READY=0
   if [ -n "$PRESET" ]; then EGRESS=${PRESET^^}; case $EGRESS in WARP|TOR|PROXY|NONE) ;; *) exit 2;; esac
-    [ -x "$REAL_BIN" ] || setup_all; egress_up || { say err "$EGRESS no levanto."; exit 1; }; ROUTE_READY=1
+    [ -x "$REAL_BIN" ] || setup_all; egress_up || { say err "$EGRESS no levanto${EGRESS_ERR:+: $EGRESS_ERR}."; exit 1; }; ROUTE_READY=1
     run_session "$PWD" "${RA[@]}"; exit $?; fi
   if [ "$RUN" = 1 ]; then [ -x "$REAL_BIN" ] || setup_all
     [ "$NEWIP" = 1 ] && { egress_new || exit 1; ROUTE_READY=1; }
@@ -546,7 +564,7 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     run_session "$folder"; exit $?; fi
   if [ "$NEWIP" = 1 ]; then
     if [ "$EGRESS" = AUTO ] || [ "$EGRESS" = ASK ]; then egress_auto WARP TOR PROXY || exit 1
-    else egress_up || exit 1; egress_new || exit 1; fi
+    else egress_up || { say err "$EGRESS no levanto${EGRESS_ERR:+: $EGRESS_ERR}."; exit 1; }; egress_new || exit 1; fi
     say ok "ruta: $(current_ip)"; exit 0; fi
   if [ ! -t 0 ] || [ ! -t 1 ]; then say err 'se necesita una terminal interactiva; usa --auto, --run o --new-ip.'; exit 2; fi
   home
