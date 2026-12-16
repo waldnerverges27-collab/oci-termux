@@ -72,7 +72,9 @@ Del lanzador Linux (`linux-0.4.9`), portados en 2.5.0 con lo que sí existe en T
 portaron: WARP corre en espacio de usuario, sin root, con dos motores intercambiables (2.6.0):
 
 - `warp-plus` (WireGuard/UDP): el de siempre. `oci --install-warp`.
-- `usque` (Cloudflare MASQUE, MIT, `github.com/Diniboy1123/usque`): `oci --install-usque`.
+- `usque` (Cloudflare MASQUE, MIT, `github.com/Diniboy1123/usque`): `oci --install-usque`
+  (resuelve el asset exacto `usque_<versión>_<plataforma>.zip` desde la API de GitHub; si no,
+  usa la versión fijada y luego la URL corta).
   Expone WARP como proxy HTTP en `WARP_PORT`. Con `USQUE_HTTP2=1` (por defecto) va por
   **TCP 443** (`http-proxy --http2`), así que funciona cuando la red bloquea UDP y
   `warp-plus` no completa el túnel. Con `USQUE_HTTP2=0` usa QUIC/UDP; `USQUE_MODE=l4-http-proxy`
