@@ -30,6 +30,12 @@ carpeta deseada y comprueba que Termux pueda leerla. Para almacenamiento Android
 
 ## WARP, Tor y proxies
 
+**WARP o Tor no llega a iniciar** — el inicio automático ahora arranca cada ruta una vez; no
+rota la IP hasta que eliges **Nueva IP**. Si un servicio aún falla, revisa los registros de
+inicio: `tail -n 60 ~/.config/opencode-infinite/egress-warp.log` o
+`tail -n 60 ~/.config/opencode-infinite/egress-tor.log`. Adjunta el registro correspondiente
+junto con `oci --distro status` para diagnosticarlo; no compartas `config.env` ni claves.
+
 **WARP no está disponible** — ejecuta `oci --install-warp`. El instalador guest intenta el
 cliente compatible y motores alternativos. Si WARP no queda instalado, Tor y proxies siguen
 siendo opciones. El registro guest contiene los detalles de apt o descarga.

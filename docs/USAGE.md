@@ -60,11 +60,11 @@ Debian no está instalada, usa `oci --install-distro` primero o confirma el avis
 
 ## Rutas de salida
 
-`AUTO` (predeterminado) prueba WARP, Tor y proxies y, si no queda ningún túnel usable, ofrece
-conexión directa `NONE`. `ASK` permite elegir la ruta. Las mediciones de rutas se guardan en
-`~/.config/opencode-infinite/method_<RUTA>.ms`; `AUTO` puede empezar por la ruta previamente
-medida como más rápida. `NONE` no significa OpenCode nativo: el proceso sigue dentro de
-Debian.
+`AUTO` (predeterminado) inicia WARP, Tor o proxies en ese orden y, si no queda ningún túnel
+usable, usa conexión directa `NONE`. Al abrir la primera sesión no se fuerza una rotación: los
+servicios arrancan y validan su ruta; **Nueva IP** sí solicita una rotación. `ASK` permite
+elegir la ruta. Las mediciones se guardan en `~/.config/opencode-infinite/method_<RUTA>.ms`.
+`NONE` no significa OpenCode nativo: el proceso sigue dentro de Debian.
 
 - **WARP:** el runtime guest busca el cliente Cloudflare o un motor compatible. `warp-plus`
   usa WireGuard/UDP. `usque` expone un proxy HTTP; en el modo `http-proxy` (predeterminado),

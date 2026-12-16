@@ -181,7 +181,9 @@ distro_build_login_args(){
   local project=${1:-} mode=${2:-normal} root hostbin src dst v
   local -a env_names=(OPENAI_API_KEY ANTHROPIC_API_KEY GOOGLE_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY DEEPSEEK_API_KEY GROQ_API_KEY OPENAI_BASE_URL ANTHROPIC_BASE_URL OPENCODE_CONFIG_CONTENT WARP_URL USQUE_URL WARP_ENGINE WARP_PORT WARP_SOCKS_PORT WARP_HTTP_PORT WARP_WAIT TOR_SOCKS_PORT TOR_HTTP_PORT TOR_BOOTSTRAP_WAIT PROXY_LIST_URL PROXY_LIST_MIN_BYTES PROXY_TRY_MAX PROXY_PROBE_TIMEOUT PROXY_API_CHECK PROXY_API_CHECK_URL USQUE_MODE USQUE_HTTP2 WARP_MODE WARP_EXTRA)
   DISTRO_PD_ARGS=(login "${DISTRO_NAME:-oci}" --shared-home)
-  [ "$mode" = detach ] && DISTRO_PD_ARGS+=(--detach --no-kill-on-exit)
+  if [ "$mode" = detach ]; then
+    DISTRO_PD_ARGS+=(--detach --no-kill-on-exit -e OCI_SERVICE_DETACHED=1)
+  fi
   root=$(distro_rootfs 2>/dev/null || true)
   [ -n "$root" ] && mkdir -p "$root/opt/oci/state" "$root/host-oci/bin" "$root/workspace"
   DISTRO_PD_ARGS+=(-b "$STATE_DIR:/opt/oci/state" -e OCI_STATE=/opt/oci/state -e OCI_GUEST=1 -e "OCI_TARGET=${TARGET_VER:-${OCI_TARGET:-latest}}" -e 'PATH=/opt/oci/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
