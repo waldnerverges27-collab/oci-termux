@@ -27,7 +27,8 @@ for _u in "${BASH_SOURCE[0]%/*}/ui.sh" "$HOME/.local/share/oci/ui.sh" "${STATE_D
   [ -n "$_u" ] && [ -f "$_u" ] && { . "$_u"; OB_UI=1; break; }
 done
 unset _u
-ob_say(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s%s%s %s\n' "$UI_CY" "$UI_DOT" "$UI_RST" "$*"; else printf '%s\n' "$*"; fi; }
+ob_say(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s\n' "$*"; else printf '%s\n' "$*"; fi; }
+ob_raw(){ printf '%s\n' "$*"; }
 ob_die(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s%s%s %s\n' "$UI_RD" "$UI_NO" "$UI_RST" "$*" >&2; else printf '\033[31m%s\033[0m\n' "$*" >&2; fi; return 1; }
 ob_tools(){ local m miss=()
   for m in curl tar dd od wc gzip; do command -v "$m" >/dev/null || miss+=("$m"); done
@@ -243,12 +244,12 @@ ob_repair(){ local loader ok=0 ver
   ob_say "reparado ($ok correcciones)"; }
 ob_uninstall(){ rm -f "$WRAP" "$WRAP2" "$OC_HOME/bin/opencode" "$SHIM" "$VER_FILE" "$REAL_BIN" "$REAL_BIN.prev" "$INST"; rm -rf "$OC_HOME/libexec"; ob_say 'opencode eliminado.'; }
 ob_doctor(){ local r=0 p
-  ob_say "oci $VERSION (ocb)"
-  [ -n "$ARCH_TAG" ] && ob_say '  ok      arquitectura' || { ob_say '  FALLA   arquitectura'; r=1; }
-  for p in curl tar dd od wc gzip; do command -v "$p" >/dev/null && ob_say "  ok      $p" || { ob_say "  FALTA   $p"; r=1; }; done
-  find_loader >/dev/null && ob_say '  ok      loader glibc' || { ob_say '  FALTA   loader glibc'; r=1; }
-  [ -x "$REAL_BIN" ] && ob_say '  ok      binario' || { ob_say '  FALTA   binario'; r=1; }
-  [ -f "$SHIM" ] && ob_say '  ok      shim' || ob_say '  aviso   shim ausente'
-  [ -f "$WRAP" ] && ob_say '  ok      lanzador' || { ob_say '  FALTA   lanzador'; r=1; }
-  [ -x "$REAL_BIN" ] && { sanity; local c=$?; [ "$c" = 0 ] && ob_say '  ok      arranca' || { ob_say "  FALLA   no arranca ($c)"; r=1; }; }
+  ob_raw "oci $VERSION (ocb)"
+  [ -n "$ARCH_TAG" ] && ob_raw '  ok      arquitectura' || { ob_raw '  FALLA   arquitectura'; r=1; }
+  for p in curl tar dd od wc gzip; do command -v "$p" >/dev/null && ob_raw "  ok      $p" || { ob_raw "  FALTA   $p"; r=1; }; done
+  find_loader >/dev/null && ob_raw '  ok      loader glibc' || { ob_raw '  FALTA   loader glibc'; r=1; }
+  [ -x "$REAL_BIN" ] && ob_raw '  ok      binario' || { ob_raw '  FALTA   binario'; r=1; }
+  [ -f "$SHIM" ] && ob_raw '  ok      shim' || ob_raw '  aviso   shim ausente'
+  [ -f "$WRAP" ] && ob_raw '  ok      lanzador' || { ob_raw '  FALTA   lanzador'; r=1; }
+  [ -x "$REAL_BIN" ] && { sanity; local c=$?; [ "$c" = 0 ] && ob_raw '  ok      arranca' || { ob_raw "  FALLA   no arranca ($c)"; r=1; }; }
   return $r; }
