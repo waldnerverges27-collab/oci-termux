@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.4.2"
+VERSION="2.4.3"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -174,6 +174,10 @@ pid_cmdline(){ local p=${1:-}
 warp_why(){ local l
   l=$(grep -E 'level=(ERROR|FATAL)' "$STATE_DIR/warp.log" 2>/dev/null | tail -n1 | sed -E 's/.*msg="?//; s/"[[:space:]]*$//; s/[[:space:]]+$//')
   printf '%s' "${l:0:120}"; }
+# Ultima linea util de tor.log, en una linea corta.
+tor_why(){ local l
+  l=$(grep -E '\[[a-z]+\]' "$STATE_DIR/tor.log" 2>/dev/null | tail -n1 | sed -E 's/^[A-Z][a-z]{2} [0-9]+ [0-9:.]+ //; s/^\[[a-z]+\] //')
+  printf '%s' "${l:0:120}"; }
 warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null)
   [ -n "$p" ] && pid_cmdline "$p" | grep -qaF warp-plus && kill "$p" 2>/dev/null
   rm -f "$STATE_DIR/warp.pid"
@@ -199,32 +203,42 @@ warp_start(){ warp_installed || { log 'warp-plus ausente'; EGRESS_ERR='warp-plus
   gateway_ok || { EGRESS_ERR='gateway sin respuesta'; return 1; }; }
 warp_rotate(){ EGRESS_ERR=""; warp_stop; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"; sleep 1; warp_start; }
 tor_running(){ port_open "$TOR_SOCKS_PORT"; }
-tor_start(){ need_cmd tor || return 1; need_cmd privoxy || return 1
+tor_start(){ EGRESS_ERR=""; need_cmd tor || { EGRESS_ERR='falta tor'; return 1; }; need_cmd privoxy || { EGRESS_ERR='falta privoxy'; return 1; }
   ROUTE_OWNED=1
   [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; return 0; }
   if ! tor_running; then mkdir -p "$STATE_DIR/tor"; : > "$STATE_DIR/tor.log"
-    tor --SocksPort "127.0.0.1:$TOR_SOCKS_PORT" --DataDirectory "$STATE_DIR/tor" --Log "notice file $STATE_DIR/tor.log" >/dev/null 2>&1 & echo $! > "$STATE_DIR/tor.pid"
-    local i; for i in $(seq 1 "$TOR_BOOTSTRAP_WAIT"); do grep -q 'Bootstrapped 100%' "$STATE_DIR/tor.log" 2>/dev/null && break; sleep 1; done; fi
+    tor --SocksPort "127.0.0.1:$TOR_SOCKS_PORT" --DataDirectory "$STATE_DIR/tor" --Log "notice file $STATE_DIR/tor.log" >/dev/null 2>&1 & local tp=$!; echo "$tp" > "$STATE_DIR/tor.pid"
+    local i ok=0 died=0; for ((i=0;i<TOR_BOOTSTRAP_WAIT;i++)); do
+      grep -q 'Bootstrapped 100%' "$STATE_DIR/tor.log" 2>/dev/null && { ok=1; break; }
+      kill -0 "$tp" 2>/dev/null || { died=1; break; }; sleep 1; done
+    if [ "$ok" != 1 ] && grep -q 'Bootstrapped 100%' "$STATE_DIR/tor.log" 2>/dev/null; then ok=1; fi
+    if [ "$ok" != 1 ]; then local why; why=$(tor_why)
+      if [ "$died" = 1 ]; then EGRESS_ERR="tor se cerro${why:+: $why}"
+      else EGRESS_ERR="tor sin bootstrap en ${TOR_BOOTSTRAP_WAIT}s${why:+: $why}"; fi
+      log "tor no arranco: $EGRESS_ERR"; tor_stop >/dev/null 2>&1 || true; return 1; fi; fi
   printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$TOR_HTTP_PORT" "$TOR_SOCKS_PORT" > "$STATE_DIR/privoxy.conf"
-  if ! port_open "$TOR_HTTP_PORT"; then privoxy --no-daemon "$STATE_DIR/privoxy.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy.pid"; port_wait "$TOR_HTTP_PORT" up 10; fi
+  if ! port_open "$TOR_HTTP_PORT"; then privoxy --no-daemon "$STATE_DIR/privoxy.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy.pid"
+    port_wait "$TOR_HTTP_PORT" up 10 || { EGRESS_ERR='privoxy no disponible'; log 'tor sin puente privoxy'; return 1; }; fi
   PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; ROUTE_OWNED=1
-  curl -s -m 30 -x "$PROXY_URL" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || return 1; }
+  curl -s -m 30 -x "$PROXY_URL" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || { EGRESS_ERR='la ruta TOR no responde (trace sin ip)'; log 'tor sin salida'; return 1; }; }
 tor_stop(){ local tp pp; tp=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
   [ -n "$tp" ] && pid_cmdline "$tp" | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
   pp=$(cat "$STATE_DIR/privoxy.pid" 2>/dev/null)
   [ -n "$pp" ] && pid_cmdline "$pp" | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
-proxy_pick(){ local raw list p tries=0 deadline=$((SECONDS + 60)) remaining
+proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 deadline=$((SECONDS + 60)) remaining
   if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL" 2>/dev/null); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" 2>/dev/null | head -c 1048576); fi
+  [ -n "$raw" ] || { EGRESS_ERR='sin lista de proxies'; log 'lista de proxies vacia'; return 1; }
   list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
-  [ -n "$list" ] || return 1
+  [ -n "$list" ] || { EGRESS_ERR='lista de proxies sin ip:puerto'; log 'lista de proxies sin ip:puerto'; return 1; }
   while IFS= read -r p; do tries=$(( tries + 1 )); [ "$tries" -gt "$PROXY_TRY_MAX" ] && break
     remaining=$(( deadline - SECONDS )); [ "$remaining" -gt 0 ] || break
     [ "$remaining" -gt "$PROXY_PROBE_TIMEOUT" ] && remaining=$PROXY_PROBE_TIMEOUT
     [ "$DRY" = 1 ] && { PROXY_URL="http://$p"; return 0; }
     curl -s -m "$remaining" -x "http://$p" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || continue
-    PROXY_URL="http://$p"; return 0; done <<< "$list"; return 1; }
+    PROXY_URL="http://$p"; return 0; done <<< "$list"
+  EGRESS_ERR="ningun proxy respondio ($tries probados)"; log "proxy_pick: $EGRESS_ERR"; return 1; }
 method_installed(){ case $1 in WARP) warp_installed;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; NONE) return 0;; *) return 1;; esac; }
-egress_up(){ PROXY_URL=""
+egress_up(){ PROXY_URL=""; EGRESS_ERR=""
   case $EGRESS in AUTO|ASK) egress_up_auto;; WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; NONE) return 0;; *) return 1;; esac; }
 egress_up_auto(){ local m; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { log 'egress: directo'; return 0; }; egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
@@ -265,6 +279,10 @@ hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="
     [ "${OPT_QUIET:-0}" = 1 ] || printf '\n  [%d/%d] rotando...\n' "$i" "$tries"
     egress_rotate || { say warn "  rotacion fallida${EGRESS_ERR:+: $EGRESS_ERR}"
       if [[ ${EGRESS_ERR:-} == *429* ]]; then say warn '  Cloudflare 429: espera ~15 min antes de volver a rotar.'; return 1; fi
+      if [ "$EGRESS" = TOR ] && [[ ${EGRESS_ERR:-} == "tor se cerro"* || ${EGRESS_ERR:-} == "tor sin bootstrap"* ]]; then
+        say warn '  TOR no consigue circuito en esta red; paso a la siguiente ruta.'; return 1; fi
+      if [ "$EGRESS" = WARP ] && [ "$i" -ge "$tries" ] && [[ ${EGRESS_ERR:-} == *"context deadline exceeded"* || ${EGRESS_ERR:-} == *"connection test failed"* ]]; then
+        say warn '  WARP no completa el tunel: la red puede bloquear UDP (prueba otra red u oci --preset TOR).'; fi
       sleep "$interval"; continue; }
     end=$(( SECONDS + 20 ))
     while :; do t=$(trace_get); ip=$(printf '%s' "$t" | sed -n 's/^ip=//p'); gl=$(printf '%s' "$t" | sed -n 's/^loc=//p'); [ -n "$ip" ] && break; [ "$SECONDS" -ge "$end" ] && break; sleep 1; done

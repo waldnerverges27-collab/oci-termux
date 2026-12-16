@@ -21,6 +21,17 @@ este error con una versión vieja: reinstala con el instalador actual y luego `o
 
 **WARP no levanta** — `oci --install-warp`. Un 429 de Cloudflare pide esperar 15 min.
 
+**`rotacion fallida: context deadline exceeded` o `connection test failed`** — `warp-plus`
+registra la identidad pero no completa el túnel WireGuard: la red (Wi-Fi público, operador con
+CGNAT o firewall) está bloqueando UDP, o los endpoints de WARP no responden. `oci` lo avisa al
+final de la ronda; cambia de red o usa `oci --preset TOR`/`NONE`. No es un fallo de la
+instalación.
+
+**`rotacion fallida: tor se cerro` / `tor sin bootstrap en Ns`** — Tor no pudo abrir circuito
+en esta red (puertos 9001/443/9030 bloqueados o sin salida). `oci` corta la ronda de TOR al
+primer intento y pasa a la siguiente ruta (`PROXY`). Si el motivo tiene detalle, sale de
+`tor.log`.
+
 **«rotacion fallida: …»** — desde 2.4.2 la línea dice el motivo real (último `ERROR` de
 `warp.log` o el paso que faltó: puente privoxy, `warp=on` en el trace, gateway). Si el motivo
 es un `429` de Cloudflare al registrar la identidad nueva, la ronda se corta al primer intento

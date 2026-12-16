@@ -29,9 +29,12 @@ sesión. `WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siemp
 reintenta y se rinde. TLS roto: descarta. `auth.json`: copia y restaura. Caída: 2 reintentos
 (después se rinde). Actualización fallida: rollback del binario y de la versión.
 
-Si una rotación falla, el mensaje incluye el motivo (error de `warp-plus`, puente privoxy,
-trace sin `warp=on`, gateway). Un `429` de Cloudflare corta la ronda al primer intento: espera
-unos 15 minutos antes de rotar otra vez.
+Si una rotación falla, el mensaje incluye el motivo: error de `warp-plus` (429, `context
+deadline exceeded`, `connection test failed`), caída de TOR (`tor se cerro`, `tor sin
+bootstrap en Ns`), puente privoxy, trace sin `warp=on`, gateway, o lista de proxies vacía /
+sin respuesta. Un `429` de Cloudflare y un TOR que no arranca cortan la ronda al primer
+intento (espera ~15 min en el 429); WARP que no completa el túnel avisa al final de que la red
+puede bloquear UDP.
 
 ## Ajustes útiles
 
