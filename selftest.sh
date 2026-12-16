@@ -64,10 +64,38 @@ t 'warp_stop sin ruido con pid muerto' '[ -z "$(wrot "warp_stop" 2>&1)" ] && [ !
 t 'tor_stop sin ruido con pid muerto' 'printf "999999\n" > "$WRX/tor.pid"; printf "999999\n" > "$WRX/privoxy.pid"; [ -z "$(wrot "tor_stop" 2>&1)" ] && [ ! -e "$WRX/tor.pid" ]'
 t 'pid_cmdline lee el cmdline' 'wrot "pid_cmdline \$\$" | grep -q bash'
 t 'pid_cmdline rechaza ausente' '! wrot "pid_cmdline 999999" >/dev/null'
-t 'rotacion fallida explica el motivo' 'wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" 2>&1 | grep -q "rotacion fallida: API request failed with status: 429"'
-t 'rotacion 429 corta al primer intento' '[ "$(wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" 2>&1 | grep -c "rotando...")" = 1 ]'
-t 'warp_fallida limpia warp.pid' 'wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new >/dev/null 2>&1; [ ! -e \"\$STATE_DIR/warp.pid\" ]"'
+wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" > "$WRX/o429" 2>&1
+t 'rotacion fallida explica el motivo' 'grep -q "rotacion fallida: API request failed with status: 429" "$WRX/o429"'
+t 'rotacion 429 corta al primer intento' '[ "$(grep -c "rotando..." "$WRX/o429")" = 1 ]'
+t 'warp_fallida limpia warp.pid' '[ ! -e "$WRX/warp.pid" ]'
 t 'warp_why extrae la ultima linea' 'printf "level=INFO msg=hola\nlevel=ERROR msg=\"fallo X\"\n" > "$WRX/warp.log"; [ "$(wrot "warp_why")" = "fallo X" ]'
+# regresion 2.4.3: motivos de TOR y PROXY, corte rapido, pista de tunel WARP
+printf '#!/usr/bin/env bash\necho "Dec 16 10:00:00.000 [warn] Problem bootstrapping. Stopping."\nexit 1\n' > "$WRB/tor"; chmod 755 "$WRB/tor"
+trot(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=TOR; TOR_BOOTSTRAP_WAIT=2; ROTATE_TRIES_MAX=2; ROTATE_COOLDOWN=0; '"$1"; }
+xrot(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=PROXY; PROXY_LIST_URL="'"$2"'"; PROXY_TRY_MAX=1; PROXY_PROBE_TIMEOUT=1; '"$1"; }
+t 'tor_why extrae la ultima linea' 'printf "Dec 16 10:00:00.000 [notice] arrancando\nDec 16 10:00:05.000 [warn] red caida\n" > "$WRX/tor.log"; [ "$(trot "tor_why")" = "red caida" ]'
+trot "rm -f \"\$STATE_DIR/tor.pid\"; hunt_new" > "$WRX/otordie" 2>&1
+t 'tor que muere da motivo' 'grep -q "rotacion fallida: tor se cerro" "$WRX/otordie"'
+t 'tor que muere corta la ronda' '[ "$(grep -c "rotando..." "$WRX/otordie")" = 1 ]'
+printf '#!/usr/bin/env bash\nexec sleep 3 </dev/null >/dev/null 2>&1\n' > "$WRB/tor"; chmod 755 "$WRB/tor"
+trot "rm -f \"\$STATE_DIR/tor.pid\"; hunt_new" > "$WRX/oboot" 2>&1
+t 'tor sin bootstrap da motivo' 'grep -q "rotacion fallida: tor sin bootstrap en 2s" "$WRX/oboot"'
+t 'tor sin bootstrap pasa de ruta' 'grep -q "paso a la siguiente ruta" "$WRX/oboot"'
+t 'tor sin bootstrap deja tor limpio' '[ ! -e "$WRX/tor.pid" ]'
+: > "$WRX/plist0"
+printf 'nada util\n' > "$WRX/plist1"
+printf '127.0.0.1:11\n' > "$WRX/plist2"
+t 'proxy: lista vacia da motivo' 'xrot "egress_rotate || echo \"\$EGRESS_ERR\"" "$WRX/plist0" | grep -q "sin lista de proxies"'
+t 'proxy: lista sin ip da motivo' 'xrot "egress_rotate || echo \"\$EGRESS_ERR\"" "$WRX/plist1" | grep -q "lista de proxies sin ip:puerto"'
+t 'proxy: ninguno responde da motivo' 'xrot "egress_rotate || echo \"\$EGRESS_ERR\"" "$WRX/plist2" | grep -q "ningun proxy respondio"'
+WRB2="$TMPD/wbin2"; mkdir -p "$WRB2"
+printf '#!/usr/bin/env bash\necho "time=x level=ERROR msg=\\"connection test failed\\""\nexit 1\n' > "$WRB2/warp-plus"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WRB2/privoxy"; chmod 755 "$WRB2/warp-plus" "$WRB2/privoxy"
+wrot2(){ env PATH="$WRB2:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=WARP; ROTATE_TRIES_MAX=2; ROTATE_COOLDOWN=0; '"$1"; }
+wrot2 "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" > "$WRX/otun" 2>&1
+t 'WARP sin tunel da pista al final' 'grep -q "WARP no completa el tunel" "$WRX/otun"'
+t 'pista WARP solo una vez' '[ "$(grep -c "WARP no completa el tunel" "$WRX/otun")" = 1 ]'
+t 'egress_up limpia EGRESS_ERR' 'wrot2 "EGRESS_ERR=viejo; EGRESS=NONE; egress_up; [ -z \"\$EGRESS_ERR\" ]"'
 printf '\n[modos]\n'
 MODT="$TMPD/modes"; mkdir -p "$MODT"
 modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }
