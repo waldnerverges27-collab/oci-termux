@@ -69,8 +69,17 @@ Del lanzador Linux (`linux-0.4.9`), portados en 2.5.0 con lo que sí existe en T
   (equivalente a `oci --preset WARP|TOR|PROXY`).
 
 `warp-cli`, `warp-svc`, `systemctl` y `sudo` del script Linux **no existen en Termux** y no se
-portaron: WARP sigue siendo `warp-plus` (WireGuard en espacio de usuario, sin root). Ver
-`docs/TROUBLESHOOTING.md`.
+portaron: WARP corre en espacio de usuario, sin root, con dos motores intercambiables (2.6.0):
+
+- `warp-plus` (WireGuard/UDP): el de siempre. `oci --install-warp`.
+- `usque` (Cloudflare MASQUE, MIT, `github.com/Diniboy1123/usque`): `oci --install-usque`.
+  Expone WARP como proxy HTTP en `WARP_PORT`. Con `USQUE_HTTP2=1` (por defecto) va por
+  **TCP 443** (`http-proxy --http2`), así que funciona cuando la red bloquea UDP y
+  `warp-plus` no completa el túnel. Con `USQUE_HTTP2=0` usa QUIC/UDP; `USQUE_MODE=l4-http-proxy`
+  es la variante ligera (solo TCP, también UDP).
+- `WARP_MODE=auto` (por defecto): intenta `warp-plus` y, si falla, prueba `usque`; `warp-plus`
+  o `usque` fuerzan uno solo. Rotar con `usque` borra `~/.config/opencode-infinite/usque.json`
+  (nuevo registro MASQUE).
 
 Patrones en `~/.config/opencode-infinite/patterns.conf`: `rotate=`, `ask=`, `noop=`, `tls=`.
 Si un patrón no compila, se usa el de defecto y se anota en el log.
