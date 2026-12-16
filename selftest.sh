@@ -74,26 +74,31 @@ t 'installer sin ui no rompe' "grep -q 'bin/ui.sh' install.sh && grep -q 'curl -
 t 'ocb usa ui_download' "grep -q 'ui_download' bin/ocb.sh"
 t 'oci usa ui_download' "grep -q 'ui_download' bin/oci.sh"
 printf '\n[sanity]\n'
-# timeouts de bionic fallan si LD_LIBRARY_PATH apunta a un glibc con libc.so no-ELF (Termux real)
+# Pruebas portables (Linux y Termux): sin /usr/bin ni /bin; bash y sh se resuelven con command -v.
+SH_BIN=$(command -v sh 2>/dev/null)
+BASH_BIN=$(command -v bash 2>/dev/null || echo "$BASH")
+ENV_BIN=$(command -v env 2>/dev/null || true)
+[ -n "$SH_BIN" ] || SH_BIN=$BASH_BIN
 SS="$TMPD/sb"; mkdir -p "$SS/usr/bin" "$SS/usr/glibc/lib" "$SS/home/.opencode/libexec" "$SS/usr/tmp"
-cp /bin/sh "$SS/ub" 2>/dev/null || true
 printf '/* ld script */\nGROUP ( libc.so.6 )\n' > "$SS/usr/glibc/lib/libc.so"
-cat > "$SS/usr/bin/timeout" <<'EOS'
-#!/usr/bin/env bash
-if [ -n "${LD_LIBRARY_PATH:-}" ]; then
-  for d in ${LD_LIBRARY_PATH//:/ }; do
-    if [ -e "$d/libc.so" ] && [ "$(head -c 4 "$d/libc.so" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+# timeout falso que imita al de bionic: falla si LD_LIBRARY_PATH trae un libc.so que no es ELF
+cat > "$SS/usr/bin/timeout" <<EOS
+#!$BASH_BIN
+if [ -n "\${LD_LIBRARY_PATH:-}" ]; then
+  for d in \${LD_LIBRARY_PATH//:/ }; do
+    if [ -e "\$d/libc.so" ] && [ "\$(head -c 4 "\$d/libc.so" 2>/dev/null | od -An -tx1 | tr -d ' ')" != "7f454c46" ]; then
       echo 'CANNOT LINK EXECUTABLE "timeout": library "libc.so" has bad ELF magic' >&2; exit 1
     fi
   done
 fi
-shift; exec "$@"
+shift; exec "\$@"
 EOS
 chmod 755 "$SS/usr/bin/timeout"
-printf '#!/bin/sh\necho opencode v9.9.9\n' > "$SS/home/.opencode/libexec/opencode"; chmod 755 "$SS/home/.opencode/libexec/opencode"
-t 'sanity no pasa LD_LIBRARY_PATH a timeout' "env -i HOME='$SS/home' PREFIX='$SS/usr' PATH='$SS/usr/bin:/usr/bin:/bin' TMPDIR='$SS/usr/tmp' bash -c '. ./bin/ocb.sh; sanity' >/dev/null 2>&1"
-t 'sanity avisa SIGSYS (159)' "printf '#!/bin/sh\nexit 159\n' > '$SS/home/.opencode/libexec/opencode'; chmod 755 '$SS/home/.opencode/libexec/opencode'; env -i HOME='$SS/home' PREFIX='$SS/usr' PATH='$SS/usr/bin:/usr/bin:/bin' TMPDIR='$SS/usr/tmp' bash -c '. ./bin/ocb.sh; sanity; [ \$? = 159 ]'"
-t 'sanity: error visible' "printf '#!/bin/sh\necho fallo-de-prueba >&2; exit 1\n' > '$SS/home/.opencode/libexec/opencode'; chmod 755 '$SS/home/.opencode/libexec/opencode'; env -i HOME='$SS/home' PREFIX='$SS/usr' PATH='$SS/usr/bin:/usr/bin:/bin' TMPDIR='$SS/usr/tmp' bash -c '. ./bin/ocb.sh; sanity >/dev/null 2>&1; printf "%s" "\$OB_SANITY_OUT"' | grep -q fallo-de-prueba"
+printf '#!%s\necho opencode v9.9.9\n' "$SH_BIN" > "$SS/home/.opencode/libexec/opencode"; chmod 755 "$SS/home/.opencode/libexec/opencode"
+sanity_run(){ env -i HOME="$SS/home" PREFIX="$SS/usr" PATH="$SS/usr/bin:$(dirname "$BASH_BIN"):$(dirname "$SH_BIN"):$(dirname "$ENV_BIN")" TMPDIR="$SS/usr/tmp" "$BASH_BIN" -c "$1"; }
+t 'sanity no pasa LD_LIBRARY_PATH a timeout' "sanity_run '. ./bin/ocb.sh; sanity' >/dev/null 2>&1"
+t 'sanity avisa SIGSYS (159)' "printf '#!%s\nexit 159\n' '$SH_BIN' > '$SS/home/.opencode/libexec/opencode'; chmod 755 '$SS/home/.opencode/libexec/opencode'; sanity_run '. ./bin/ocb.sh; sanity; [ \$? = 159 ]'"
+t 'sanity: error visible' "printf '#!%s\necho fallo-de-prueba >&2; exit 1\n' '$SH_BIN' > '$SS/home/.opencode/libexec/opencode'; chmod 755 '$SS/home/.opencode/libexec/opencode'; sanity_run '. ./bin/ocb.sh; sanity >/dev/null 2>&1; printf \"%s\" \"\$OB_SANITY_OUT\"' | grep -q fallo-de-prueba"
 t 'wrapper limpia LD_LIBRARY_PATH' "grep -q 'unset LD_LIBRARY_PATH' bin/ocb.sh"
 rm -rf "$TMPD"
 printf '\n%d pasan, %d fallan\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]
