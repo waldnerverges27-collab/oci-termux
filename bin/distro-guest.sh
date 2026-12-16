@@ -335,6 +335,13 @@ _guest_usque_start(){
   printf 'usque\n' > "$OCI_STATE/warp.engine"
   printf 'http://127.0.0.1:%s\n' "$http"
 }
+_guest_warp_try(){
+  local out rc
+  if [ "${OCI_SERVICE_DETACHED:-0}" = 1 ]; then out=$("$@"); rc=$?
+  else out=$("$@" 2>/dev/null); rc=$?; fi
+  [ "$rc" = 0 ] || return "$rc"
+  printf '%s\n' "$out"
+}
 _guest_warp_start(){
   local mode=${WARP_ENGINE:-${WARP_MODE:-auto}} out
   case "$mode" in
@@ -342,9 +349,9 @@ _guest_warp_start(){
     warp-plus) out=$(_guest_warp_plus_start) && { printf '%s\n' "$out"; return 0; } ;;
     usque) out=$(_guest_usque_start) && { printf '%s\n' "$out"; return 0; } ;;
     *)
-      out=$(_guest_warp_cli_start 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
-      out=$(_guest_warp_plus_start 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
-      out=$(_guest_usque_start 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+      out=$(_guest_warp_try _guest_warp_cli_start) && { printf '%s\n' "$out"; return 0; }
+      out=$(_guest_warp_try _guest_warp_plus_start) && { printf '%s\n' "$out"; return 0; }
+      out=$(_guest_warp_try _guest_usque_start) && { printf '%s\n' "$out"; return 0; }
       ;;
   esac
   _guest_msg 'ningún motor WARP pudo iniciar'; return 1
@@ -416,6 +423,12 @@ _guest_egress_check(){
   _guest_gateway_ok "$proxy" || { _guest_msg "gateway OpenCode no responde por $method"; return 1; }
   printf '%s\n' "$proxy"
 }
+_guest_egress_log(){
+  local method=${1^^} file
+  case "$method" in WARP|TOR) ;; *) return 2;; esac
+  file="$OCI_STATE/egress-${method,,}.log"
+  [ -r "$file" ] && tail -n 30 "$file"
+}
 _guest_egress_down(){
   local method=${1:-all}
   case "${method^^}" in
@@ -477,8 +490,21 @@ _guest_uninstall_opencode(){
 }
 
 _guest_main(){
-  local action=${1:-help}; shift || true
+  local action=${1:-help} rc=0 log_method log_file
+  shift || true
   _guest_init
+  if [ "${OCI_SERVICE_DETACHED:-0}" = 1 ]; then
+    case "$action" in
+      egress-up|egress-rotate|service-start)
+        log_method=${1:-unknown}
+        case "${log_method^^}" in WARP|TOR) log_method=${log_method,,};; *) log_method=unknown;; esac
+        log_file="$OCI_STATE/egress-$log_method.log"
+        printf '\n[%s] start action=%s method=%s pid=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$action" "${1:-unknown}" "$$" >> "$log_file"
+        OCI_SERVICE_LOG_PATH=$log_file
+        exec >> "$log_file" 2>&1
+        ;;
+    esac
+  fi
   case "$action" in
     install-base) _guest_install_base "${1:-full}" "${2:-latest}" ;;
     install-tools) _guest_install_tools ;;
@@ -505,6 +531,7 @@ _guest_main(){
     proxy-pick) _guest_proxy_pick ;;
     egress-up) _guest_egress_up "${1:-}" ;;
     egress-check) _guest_egress_check "${1:-}" ;;
+    egress-log) _guest_egress_log "${1:-}" ;;
     egress-rotate) _guest_egress_rotate "${1:-}" ;;
     egress-down) _guest_egress_down "${1:-all}" ;;
     service-start)
@@ -517,6 +544,10 @@ _guest_main(){
       case "${1:-all}" in TOR) _guest_tor_stop;; WARP) _guest_warp_stop;; all|ALL) _guest_egress_down all;; *) return 2;; esac ;;
     ''|help|-h|--help) printf 'Acciones guest: install-base, install-tools, update-opencode, install-warp, status, doctor, egress-up|rotate|down, proxy-pick, exec\n' ;;
     *) _guest_msg "acción guest desconocida: $action"; return 2 ;;
-  esac
+  esac || rc=$?
+  if [ -n "${OCI_SERVICE_LOG_PATH:-}" ]; then
+    printf '[%s] finish action=%s rc=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$action" "$rc" >> "$OCI_SERVICE_LOG_PATH"
+  fi
+  return "$rc"
 }
 if [ "${OCI_GUEST_NO_MAIN:-0}" != 1 ]; then _guest_main "$@"; fi

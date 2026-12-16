@@ -164,7 +164,7 @@ ensure_deps(){
   fi
 }
 _distro_egress_call(){
-  local action=$1 method=$2 out rc url attempts i deadline
+  local action=$1 method=$2 out rc url attempts i deadline detail
   if [ "$method" = WARP ] || [ "$method" = TOR ]; then
     out=$(distro_login_detached "$method" "$action" 2>&1) || {
       EGRESS_ERR=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n1)
@@ -184,6 +184,8 @@ _distro_egress_call(){
     if [ "$rc" != 0 ]; then
       EGRESS_ERR=$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | tail -n1)
       [ -n "$EGRESS_ERR" ] || EGRESS_ERR="falló la ruta $method dentro de Debian"
+      detail=$(distro_guest_call egress-log "$method" 2>/dev/null | tail -n 6 | tr '\n' ';' | sed 's/;*$//')
+      [ -z "$detail" ] || EGRESS_ERR="$EGRESS_ERR; registro guest: $detail"
       distro_guest_call egress-down "$method" >/dev/null 2>&1 || true
       return 1
     fi
@@ -233,7 +235,11 @@ egress_up(){ local t0; PROXY_URL=""; EGRESS_ERR=""; t0=$(now_ms)
   return 0; }
 egress_up_auto(){ local m; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { log 'egress: directo'; say warn '  ninguna ruta con tunel levanto; uso conexion directa (NONE).'; return 0; }
-    egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
+    say info "Iniciando ruta $m..."
+    egress_up && { log "egress: $m"; return 0; }
+    say warn "  no se pudo iniciar $m${EGRESS_ERR:+: $EGRESS_ERR}"
+    egress_down
+  done; return 1; }
 egress_rotate(){ PROXY_URL=""; EGRESS_ERR=""; case $EGRESS in WARP) warp_rotate;; TOR) tor_stop; tor_start;; PROXY) proxy_pick;; *) return 1;; esac; }
 egress_auto(){ local m first="" found=0; local -a order=(); PROBE_MODE=1
   first=$(auto_pick)
@@ -589,7 +595,7 @@ launch(){ ask 'Carpeta' "$PWD" || return 0
   case $EGRESS in
     ASK) reset_items; item WARP '' WARP; item TOR '' Tor; item PROXY '' Proxies; item NONE '' Directo
       SEL=0; menu 'Ruta'; case $MRES in 0) EGRESS=WARP;; 1) EGRESS=TOR;; 2) EGRESS=PROXY;; 3) EGRESS=NONE;; *) return 0;; esac;;
-    AUTO) egress_auto WARP TOR PROXY NONE || { say err 'sin ruta.'; pause; return 0; }; ROUTE_READY=1;;
+    AUTO) egress_up_auto || { say err "sin ruta${EGRESS_ERR:+: $EGRESS_ERR}."; pause; return 0; }; ROUTE_READY=1;;
   esac
   main_menu "$ANSWER"; }
 home(){ local st mb
@@ -718,8 +724,8 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     [ "$NEWIP" = 1 ] && { egress_new || exit 1; ROUTE_READY=1; }
     run_session "$PWD" "${RA[@]}"; exit $?; fi
   if [ "$OPT_AUTO" = 1 ]; then distro_session_ready || exit 1
-    ROUTE_READY=0; egress_auto WARP TOR PROXY NONE && ROUTE_READY=1
-    [ "$ROUTE_READY" = 1 ] || { say err 'sin ruta.'; exit 1; }
+    ROUTE_READY=0; egress_up_auto && ROUTE_READY=1
+    [ "$ROUTE_READY" = 1 ] || { say err "sin ruta${EGRESS_ERR:+: $EGRESS_ERR}."; exit 1; }
     folder=$(cat "$LAST_FOLDER" 2>/dev/null); [ -d "${folder:-}" ] || folder=$HOME
     run_session "$folder"; exit $?; fi
   if [ "$NEWIP" = 1 ]; then

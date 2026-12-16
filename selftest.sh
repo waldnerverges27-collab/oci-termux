@@ -174,8 +174,18 @@ check_low_disk_optional(){
 check_egress_delegation(){
   pd_eval 'distro_login_detached(){ printf "detached %s %s\n" "$1" "$2" >> "$DELEGATES"; }; distro_guest_call(){ printf "%s %s\n" "$1" "${2:-}" >> "$DELEGATES"; case "$1" in egress-check|egress-up) printf "http://127.0.0.1:8119\n";; trace) printf "ip=192.0.2.3\n";; esac; }; warp_start && [[ $PROXY_URL == http://127.0.0.1:8119 && $ROUTE_OWNED == 1 ]] && tor_start && [[ $PROXY_URL == http://127.0.0.1:8119 && $ROUTE_OWNED == 1 ]] && ROUTE_OWNED=0 && proxy_pick && [[ $PROXY_URL == http://127.0.0.1:8119 && $ROUTE_OWNED == 0 ]] && trace_get | grep -q ip= && grep -q "^detached WARP egress-up$" "$DELEGATES" && grep -q "^detached TOR egress-up$" "$DELEGATES" && grep -q "^egress-check WARP$" "$DELEGATES" && grep -q "^egress-check TOR$" "$DELEGATES" && grep -q "^egress-up PROXY$" "$DELEGATES" && grep -q "^trace http://127.0.0.1:8119$" "$DELEGATES"'
 }
+check_egress_start_diagnostic(){
+  pd_eval 'distro_login_detached(){ :; }; sleep(){ SECONDS=$((SECONDS+40)); }; distro_guest_call(){ case "$1" in egress-check) printf "no hay un motor WARP guest activo\n"; return 1;; egress-log) printf "start action=egress-up\ncausa simulada de fallo\n";; egress-down) :;; esac; }; WARP_WAIT=0; SECONDS=1; warp_start; rc=$?; [[ $rc != 0 && $EGRESS_ERR == *"causa simulada de fallo"* ]]'
+}
 check_distro_detach_args(){
-  pd_eval 'distro_build_login_args "$HOME" detach; printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- --detach && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- --no-kill-on-exit && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- --shared-home'
+  pd_eval 'distro_build_login_args "$HOME" detach; printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- --detach && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- --no-kill-on-exit && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- --shared-home && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -qx -- OCI_SERVICE_DETACHED=1'
+}
+check_launch_auto_uses_start(){
+  local log="$TMPD/launch-egress.log"
+  rm -f "$log"
+  pd_eval_env 'ask(){ ANSWER=$HOME; }; distro_session_ready(){ :; }; egress_up_auto(){ echo start >> "$AUTO_LOG"; return 0; }; egress_auto(){ echo rotate >> "$AUTO_LOG"; return 1; }; main_menu(){ :; }; EGRESS=AUTO; launch' AUTO_LOG="$log" || return 1
+  grep -qx start "$log" && ! grep -qx rotate "$log" &&
+    grep -Fq 'ROUTE_READY=0; egress_up_auto && ROUTE_READY=1' bin/oci.sh
 }
 check_distro_run_requires_command(){
   local rc
@@ -186,6 +196,16 @@ check_distro_run_preserves_flags(){
   rm -f "$PD_LOG"
   pd_cli --distro run -- /usr/bin/env --yes >/dev/null || return 1
   grep -qx -- /usr/bin/env "$PD_LOG" && grep -qx -- --yes "$PD_LOG"
+}
+check_guest_detached_egress_log(){
+  rm -f "$GSTATE/egress-warp.log"
+  guest_eval '_guest_warp_cli_start(){ _guest_msg "mock warp-cli failure"; return 1; }; _guest_warp_plus_start(){ _guest_msg "mock warp-plus failure"; return 1; }; _guest_usque_start(){ _guest_msg "mock usque failure"; return 1; }; WARP_MODE=auto; OCI_SERVICE_DETACHED=1; _guest_main egress-up WARP; rc=$?; [ "$rc" = 1 ]' || return 1
+  grep -q 'start action=egress-up method=WARP' "$GSTATE/egress-warp.log" &&
+    grep -q 'mock warp-cli failure' "$GSTATE/egress-warp.log" &&
+    grep -q 'mock warp-plus failure' "$GSTATE/egress-warp.log" &&
+    grep -q 'mock usque failure' "$GSTATE/egress-warp.log" &&
+    grep -q 'finish action=egress-up rc=1' "$GSTATE/egress-warp.log" &&
+    guest_eval '_guest_egress_log WARP | grep -q "mock usque failure"'
 }
 check_guest_install_base(){
   guest_eval 'GUEST_INSTALL_LOG="$GSTATE/install-minimal.log"; _guest_apt(){ printf "apt:%s\n" "$*" >> "$GUEST_INSTALL_LOG"; }; _guest_install_opencode(){ printf "opencode:%s\n" "$*" >> "$GUEST_INSTALL_LOG"; }; _guest_install_warp(){ echo warp:guest >> "$GUEST_INSTALL_LOG"; }; _guest_install_base minimal 1.2.3' || return 1
@@ -272,7 +292,8 @@ printf 'ID=debian\n' > "$PDROOT/etc/os-release"
 t 'el alias se valida contra traversal' pd_eval 'DISTRO_NAME=../bad; ! distro_name_valid'
 t 'no se permite instalar otra distro' pd_eval 'DISTRO_DIST=ubuntu; distro_install >/dev/null 2>&1; rc=$?; [[ $rc == 2 ]]'
 t 'login monta estado, home y workspace con argumentos separados' pd_eval 'distro_build_login_args "$PROJECT" normal; printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -q -- --shared-home && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -Fq -- "$STATE:/opt/oci/state" && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -Fq -- "$PROJECT:/workspace"'
-t 'servicios usan una sesión proot detached persistente' check_distro_detach_args
+t 'servicios usan una sesión proot detached persistente con log de servicio' check_distro_detach_args
+t 'el inicio interactivo AUTO arranca una ruta sin pedir rotación' check_launch_auto_uses_start
 t 'solo se heredan claves allowlisted y proxies' pd_eval_env 'distro_build_login_args "$PROJECT"; printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -q OPENAI_API_KEY=test-key && printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -q HTTP_PROXY=http://127.0.0.1:8086 && ! printf "%s\n" "${DISTRO_PD_ARGS[@]}" | grep -q SECRET_TOKEN' OPENAI_API_KEY=test-key HTTP_PROXY=http://127.0.0.1:8086 SECRET_TOKEN=not-forwarded
 rm -f "$PD_LOG"
 t 'proot-distro login recibe -- y el comando sin concatenarlo' check_pd_login
@@ -295,11 +316,13 @@ t 'el wrapper reenvía los argumentos originales' check_wrapper_call
 t 'modes usa WRAP como ejecutable guest' pd_eval 'WRAP="$STATE/opencode-wrapper.sh"; [[ $(modes_oc_bin) == "$WRAP" ]]'
 
 t 'egress host delega WARP/Tor al guest detached y no marca proxy como propio' check_egress_delegation
+t 'el error de inicio incluye el registro detallado del guest' check_egress_start_diagnostic
 t 'export_proxy transmite la ruta a OpenCode guest' pd_eval 'PROXY_URL=http://127.0.0.1:8119; export_proxy; [[ $HTTP_PROXY == "$PROXY_URL" && $HTTPS_PROXY == "$PROXY_URL" && $ALL_PROXY == "$PROXY_URL" ]]'
 t 'help incluye instalación y operación Debian' bash -c 'OCI_STATE="$STATE" bash ./bin/oci.sh --help | grep -q -- --install-distro && OCI_STATE="$STATE" bash ./bin/oci.sh --help | grep -q -- "--distro run"'
 
 printf '\n[runtime guest]\n'
 t 'el runtime guest se puede cargar sin ejecutar main' guest_eval 'declare -F _guest_main >/dev/null && declare -F _guest_exec >/dev/null'
+t 'servicio detached guarda salida y errores en el registro guest' check_guest_detached_egress_log
 t 'el guest borra proxies heredados para una ruta directa' guest_eval 'HTTP_PROXY=http://stale; _guest_proxy_clear; [[ -z ${HTTP_PROXY:-} && $no_proxy == localhost,127.0.0.1,::1 ]]'
 t 'trace guest limpia los proxies stale' guest_eval 'HTTP_PROXY=http://stale; _guest_trace >/dev/null && [[ -z ${HTTP_PROXY:-} ]]'
 printf '198.51.100.10:8080\n198.51.100.11:8080\n' > "$GSTATE/proxies.txt"
