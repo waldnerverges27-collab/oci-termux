@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.2.2"
+VERSION="2.3.0"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -25,6 +25,13 @@ for _cand in "${BASH_SOURCE[0]%/*}/ocb.sh" "${SELF:+${SELF%/*}/ocb.sh}" "${BASH_
 done
 unset _cand
 [ -n "$OCB_LIB" ] && . "$OCB_LIB"
+MODES_LIB=""
+for _cand in "${BASH_SOURCE[0]%/*}/modes.sh" "${SELF:+${SELF%/*}/modes.sh}" "${BASH_SOURCE[0]%/*}/../bin/modes.sh" "$STATE_DIR/modes.sh" "$HOME/.opencode/modes.sh"; do
+  [ -n "$_cand" ] && [ -f "$_cand" ] && { MODES_LIB="$_cand"; break; }
+done
+unset _cand
+[ -n "$MODES_LIB" ] && . "$MODES_LIB"
+have_modes(){ declare -F md_count >/dev/null 2>&1; }
 ROUTE_OWNED=0
 PAT_ROTATE_DEF='usage limit|out of usage|insufficient credits|payment required|free_limit|free-limit|free usage|ip (is )?blocked|blocked ip|403.*region|region.*403'
 PAT_ASK_DEF='rate limit|rate_limit_exceeded|too many requests|status(Code)?[=: ]*429|HTTP 429'
@@ -66,6 +73,7 @@ add_set LOG_ENABLED Logs bool 1 'Log' 'Registrar actividad.' ''
 add_set LOG_MAX_KB Logs num 1024 'Tamano maximo (KB)' 'Se recorta.' 64:10240
 add_set LOG_MASK_IP Logs bool 1 'Ocultar IPs' 'En informes.' ''
 add_set OCUI_COLOR Apariencia enum auto 'Color' 'auto/on/off.' auto,on,off
+add_set OC_MODE Modos text '' 'Modo por defecto' 'Agente con el que abre opencode.' ''
 cfg_get(){ if grep -q "^$1=" "$CONF" 2>/dev/null; then sed -n "s/^$1=//p" "$CONF" | tail -n1; else printf '%s' "$2"; fi; }
 cfg_set(){ mkdir -p "$STATE_DIR"; touch "$CONF"; { grep -v "^$1=" "$CONF"; printf '%s=%s\n' "$1" "$2"; } > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"; return 0; }
 load_cfg(){ local i k v
@@ -77,7 +85,8 @@ load_cfg(){ local i k v
   EGRESS=$OC_EGRESS_DEFAULT
   SETUP_DONE=$(cfg_get SETUP_DONE 0); load_patterns
   COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0
-  [ "${OB_UI:-0}" = 1 ] && declare -F ui_apply_colors >/dev/null && ui_apply_colors; }
+  [ "${OB_UI:-0}" = 1 ] && declare -F ui_apply_colors >/dev/null && ui_apply_colors
+  declare -F modes_fix_active >/dev/null 2>&1 && modes_fix_active; }
 pat_get(){ grep -q "^$1=" "$PATTERNS" 2>/dev/null || { printf '%s' "$2"; return 0; }
   local v def=$2; v=$(sed -n "s/^$1=//p" "$PATTERNS" | tail -n1 | tr -d '\r'); v=${v:-$def}
   printf '' | grep -Eq -- "$v" 2>/dev/null; [ $? = 2 ] && { log "patron '$1' invalido en patterns.conf; uso el de defecto"; v=$def; }
@@ -295,6 +304,7 @@ resume_run(){ local folder=$1 msg=$RESUME_MSG a=()
 run_session(){ local folder=$1; shift; local cont="" start rc wpid retries=0
   [ -d "$folder" ] || { say err "no existe: $folder"; return 1; }
   printf '%s' "$folder" > "$LAST_FOLDER"
+  declare -F modes_export >/dev/null 2>&1 && modes_export
   [ "$ROUTE_READY" != 1 ] && ! egress_up && { say err "$EGRESS no levanto."; return 1; }
   while :; do rm -f "$LIMIT_FLAG" "$ASK_FLAG" "$STATE_DIR/watch.stopped"; token_guard; export_proxy; start=$(date +%s); wpid=""
     [ "$WATCH" = 1 ] && { watch_log "$start" & wpid=$!; }
@@ -332,10 +342,21 @@ setup_all(){ ensure_deps; FORCE="$FORCE" ob_install "${TARGET_VER:-}" || return 
   warp_installed || { say info 'WARP no instalado: instalando...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP instalado'; } || say warn 'WARP no instalado; seguira con Tor y proxies.'; }
   [ -n "$OCI_SELF" ] && [ -f "$OCI_SELF" ] && { cp -f "$OCI_SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null; }
   [ -n "$OCB_LIB" ] && [ -f "$OCB_LIB" ] && { mkdir -p "$HOME/.opencode"; cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null; }
+  modes_self_install
+  declare -F md_install_all >/dev/null 2>&1 && { md_install_all >/dev/null 2>&1 || true; modes_apply_default >/dev/null 2>&1 || true; }
   cfg_set SETUP_DONE 1; SETUP_DONE=1; write_cmd; log 'instalacion completa'; }
+modes_self_install(){ local src; [ -n "${MODES_LIB:-}" ] && [ -f "$MODES_LIB" ] || return 0
+  src=$(readlink -f "$MODES_LIB" 2>/dev/null || printf '%s' "$MODES_LIB")
+  mkdir -p "$STATE_DIR" "$HOME/.opencode" 2>/dev/null
+  [ "$src" = "$(readlink -f "$STATE_DIR/modes.sh" 2>/dev/null || printf '%s' "$STATE_DIR/modes.sh")" ] || cp -f "$src" "$STATE_DIR/modes.sh" 2>/dev/null
+  [ "$src" = "$(readlink -f "$HOME/.opencode/modes.sh" 2>/dev/null || printf '%s' "$HOME/.opencode/modes.sh")" ] || cp -f "$src" "$HOME/.opencode/modes.sh" 2>/dev/null
+  return 0; }
+uninstall_modes(){ declare -F modes_reset_default >/dev/null 2>&1 && modes_reset_default
+  declare -F md_remove_all >/dev/null 2>&1 && { md_remove_all >/dev/null 2>&1 || true; }
+  modes_set_active '' 2>/dev/null || true; }
 write_cmd(){ [ -n "$PREFIX" ] || return 1; mkdir -p "$PREFIX/bin" || return 1
   printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$STATE_DIR/oci.sh" > "$PREFIX/bin/oci"; chmod 755 "$PREFIX/bin/oci"; }
-uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; }
+uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; }
 status_menu(){ local st
   while :; do reset_items
     st=$([ -x "$REAL_BIN" ] && echo "instalado $(installed_version)" || echo 'no instalado')
@@ -354,8 +375,12 @@ settings_menu(){ local i idx=()
     case ${ST[i]} in bool) cfg_set "${SK[i]}" $(( 1 - ${!SK[i]} ));;
       enum) local -a o; IFS=, read -ra o <<< "${SO[i]}"; local nx=0 j
         for ((j=0;j<${#o[@]};j++)); do [ "${o[j]}" = "${!SK[i]}" ] && nx=$(( (j+1) % ${#o[@]} )); done; cfg_set "${SK[i]}" "${o[nx]}";;
-      *) ask "${SL[i]}" "${!SK[i]}" && { [ "$ANSWER" = - ] && ANSWER=""; cfg_set "${SK[i]}" "$ANSWER"; };; esac
-    load_cfg; done; }
+      *) ask "${SL[i]}" "${!SK[i]}" && { [ "$ANSWER" = - ] && ANSWER=""
+           if [ "${SK[i]}" = OC_MODE ] && [ -n "$ANSWER" ] && declare -F md_install >/dev/null 2>&1 && md_valid "$ANSWER"; then md_install "$ANSWER" >/dev/null 2>&1 || true; fi
+           cfg_set "${SK[i]}" "$ANSWER"; };; esac
+    load_cfg
+    if [ "${SK[i]}" = OC_MODE ] && declare -F modes_apply_default >/dev/null 2>&1; then modes_apply_default || true; fi
+  done; }
 support_report(){ local dir="$STATE_DIR/reports" f; mkdir -p "$dir"; f="$dir/support-$(date +%Y%m%d-%H%M%S).txt"
   { echo "oci $VERSION"; date -Iseconds; uname -a; echo "opencode: $(installed_version)"; echo "interp: $(elf_interp "$REAL_BIN" 2>/dev/null)"
     echo "warp: $(warp_installed && echo si || echo no)"; echo '--- doctor'; doctor; echo '--- config'; grep -v -i 'token\|password' "$CONF" 2>/dev/null
@@ -377,11 +402,13 @@ launch(){ ask 'Carpeta' "$PWD" || return 0
     AUTO) egress_auto WARP TOR PROXY NONE || { say err 'sin ruta.'; pause; return 0; }; ROUTE_READY=1;;
   esac
   main_menu "$ANSWER"; }
-home(){ local st
+home(){ local st mb
   while :; do reset_items; st=$([ -x "$REAL_BIN" ] && installed_version || echo pendiente)
+    mb=''; declare -F md_count >/dev/null 2>&1 && mb="$(modes_badge)"
     item 'Instalar o actualizar' "$st" 'Descarga, parchea, instala.'
     item 'Reparar' '' 'Reparcha y regenera.'
     item 'Abrir opencode' '' 'Carpeta y ruta.'
+    item 'Modos de trabajo' "$mb" 'Hacker, jailbreak, pentest, devops...'
     item 'Estado' '' 'Componentes.'
     item 'Diagnostico' '' 'Comprobaciones.'
     item 'Ajustes' '' 'Opciones.'
@@ -389,12 +416,15 @@ home(){ local st
     item 'Desinstalar' '' ''
     item 'Salir' '' ''
     SEL=0; menu "OpenCode Infinite $VERSION" "egress: $EGRESS"
-    case $MRES in 0) setup_all && { say ok "listo $(installed_version)"; pause; };; 1) ob_repair && { say ok reparado; pause; };;
-      2) launch;; 3) status_menu;; 4) doctor; pause;; 5) settings_menu;; 6) support_report;; 7) uninstall_all;; *) return 0;; esac
+    case $MRES in 0) setup_all && { say ok "listo $(installed_version)"; pause; };; 1) ob_repair && { modes_self_install; say ok reparado; pause; };;
+      2) launch;; 3) if declare -F modes_menu >/dev/null 2>&1; then modes_menu; else say warn 'modes.sh ausente: reinstala con el instalador'; pause; fi;;
+      4) status_menu;; 5) doctor; pause;; 6) settings_menu;; 7) support_report;; 8) uninstall_all;; *) return 0;; esac
     load_cfg; done; }
 doctor(){ local r=0 m; ob_doctor; r=$?
   warp_installed && printf '  ok      warp-plus\n' || printf '  aviso   warp-plus ausente (oci --install-warp)\n'
-  for m in tor privoxy gzip; do need_cmd "$m" || printf '  aviso   %s ausente\n' "$m"; done; return $r; }
+  for m in tor privoxy gzip; do need_cmd "$m" || printf '  aviso   %s ausente\n' "$m"; done
+  if declare -F md_count >/dev/null 2>&1; then printf '  ok      modos: %s/%s instalados%s\n' "$(md_installed_count)" "$(md_count)" "${OC_MODE:+ (por defecto: $OC_MODE)}"
+  else printf '  aviso   modos: falta bin/modes.sh\n'; fi; return $r; }
 print_help(){ cat <<EOF
 oci $VERSION - OpenCode Infinite para Termux (nativo)
 
@@ -406,6 +436,7 @@ oci $VERSION - OpenCode Infinite para Termux (nativo)
   oci --auto         instala si falta y abre sesion
   oci --new-ip       rota y sale
   oci --run [args]   opencode aqui
+  oci --modes [SUB]  modos de trabajo: list|install|remove|use|menu
   oci --preset NAME  WARP|TOR|PROXY|NONE
   oci --install-warp instala warp-plus
   oci --fix-seccomp  instala el shim
@@ -423,23 +454,26 @@ cleanup(){ [ -t 1 ] && printf '%s[?25h%s[0m' "$ESC" "$ESC"; [ "${ROUTE_OWNED:-0}
   tor_stop 2>/dev/null || true; warp_stop 2>/dev/null || true; }
 trap cleanup EXIT
 if [ -z "${OCI_NO_MAIN:-}" ]; then
-  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""; ACTION=""
+  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""; ACTION=""; MODES=""; MA=()
   while [ $# -gt 0 ]; do case $1 in
     -h|--help) print_help; exit 0;; -V|--version) echo "$VERSION"; exit 0;;
     --auto) OPT_AUTO=1;; --quiet) OPT_QUIET=1;; --dry-run) DRY=1;; --force) FORCE=1;; --skip-checksum) SKIP_SUM=1;;
     --new-ip) NEWIP=1;; --target) TARGET_VER=${2:-}; shift;;
     --install|--update|--repair|--doctor|--install-warp|--fix-seccomp|--uninstall|--status) ACTION=$1;;
+    --modes) shift; MODES=1; while [ $# -gt 0 ]; do case $1 in -*) break;; *) MA+=("$1"); shift;; esac; done; break;;
     --run) RUN=1; shift; RA+=("$@"); break;; --preset) PRESET=${2:-}; shift;;
     --) shift; RA+=("$@"); break;; -*) echo "opcion desconocida: $1" >&2; exit 2;; *) RA+=("$1");; esac; shift; done
   load_cfg
   case $ACTION in
     --install) setup_all && { say ok listo; exit 0; }; exit 1;;
-    --update) ob_update && { cfg_set SETUP_DONE 1; write_cmd; exit 0; }; exit 1;;
-    --repair) ob_repair; exit $?;; --doctor) doctor; exit $?;;
+    --update) ob_update && { cfg_set SETUP_DONE 1; modes_self_install; write_cmd; exit 0; }; exit 1;;
+    --repair) ob_repair && modes_self_install; exit $?;; --doctor) doctor; exit $?;;
     --install-warp) install_warp && { say ok instalado; exit 0; }; exit 1;;
     --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
-    --uninstall) ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
+    --uninstall) uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
     --status) status_menu; exit 0;; esac
+  if [ -n "$MODES" ]; then have_modes || { say err 'falta bin/modes.sh; reinstala con el instalador'; exit 1; }
+    if [ ${#MA[@]} -eq 0 ]; then modes_cli menu; else modes_cli "${MA[@]}"; fi; exit $?; fi
   SEL=0; MRES=0; ROUTE_READY=0
   if [ -n "$PRESET" ]; then EGRESS=${PRESET^^}; case $EGRESS in WARP|TOR|PROXY|NONE) ;; *) exit 2;; esac
     [ -x "$REAL_BIN" ] || setup_all; egress_up || { say err "$EGRESS no levanto."; exit 1; }; ROUTE_READY=1

@@ -6,9 +6,9 @@ ok(){ PASS=$((PASS+1)); printf '  \033[32mPASA\033[0m %s\n' "$*"; }
 no(){ FAIL=$((FAIL+1)); printf '  \033[31mFALLA\033[0m %s\n' "$*"; }
 t(){ if eval "$2"; then ok "$1"; else no "$1"; fi; }
 printf '\nAutopruebas oci\n\n[sintaxis]\n'
-for f in bin/oci.sh bin/ocb.sh bin/ui.sh install.sh uninstall.sh selftest.sh; do t "bash -n $f" "bash -n '$f' 2>/dev/null"; done
+for f in bin/oci.sh bin/ocb.sh bin/ui.sh bin/modes.sh install.sh uninstall.sh selftest.sh; do t "bash -n $f" "bash -n '$f' 2>/dev/null"; done
 printf '\n[estructura]\n'
-for f in VERSION LICENSE NOTICE README.md docs/USAGE.md docs/INSTALL.md bin/ui.sh; do t "existe $f" "[ -f '$f' ]"; done
+for f in VERSION LICENSE NOTICE README.md docs/USAGE.md docs/INSTALL.md bin/ui.sh bin/modes.sh; do t "existe $f" "[ -f '$f' ]"; done
 t 'sin proot' "! grep -q 'proot-distro login' bin/oci.sh bin/ocb.sh"
 t 'sin patchelf' "! grep -q 'patchelf --set-interpreter' bin/ocb.sh"
 printf '\n[parche ELF]\n'
@@ -53,6 +53,60 @@ OCI_NO_MAIN=1 OCI_STATE="$TMPD" bash -c '
   load_cfg; PAT_ASK_DEF="(bad"; PAT_TLS_DEF="(bad"; ROTATE_STOP_COUNT=2; WATCH_STOP_MIN=60; rot_gate; rot_gate; ! rot_gate && echo GATE_OK
 ' > "$TMPD/o" 2>/dev/null
 for tag in CFG_OK AUTO_OK IP4_OK ROT_OK ASK_OK NOOP_OK WARP_OK IP6_OK IP6Z_OK IP6EQ_OK ASKPAT_OK TLSPAT_OK GATE_OK EGAUTO_OK NONE_OK; do t "motor: $tag" "grep -qx $tag '$TMPD/o'"; done
+printf '\n[modos]\n'
+MODT="$TMPD/modes"; mkdir -p "$MODT"
+modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }
+t 'catalogo: 9 modos' '[ "$(modes_run md_count)" = 9 ]'
+t 'hacker valido' 'modes_run "md_valid hacker"'
+t 'jailbreak valido' 'modes_run "md_valid jailbreak"'
+t 'desconocido invalido' '! modes_run "md_valid nope" && ! modes_run "md_valid all"'
+t 'render: marca oci-mode' 'modes_run "md_render hacker" | head -n 2 | grep -qx "# oci-mode: hacker"'
+t 'render: mode primary' 'modes_run "md_render hacker" | grep -qx "mode: primary"'
+t 'render: description' 'modes_run "md_render hacker" | grep -Eq "^description: \".+\"$"'
+t 'render: color hex' 'modes_run "md_render hacker" | grep -Eq "^color: \"#[0-9a-fA-F]{6}\"$"'
+t 'render: permissions' 'modes_run "md_render jailbreak" | grep -qx "  - action: shell" && modes_run "md_render jailbreak" | grep -qx "    effect: allow"'
+t 'render: dos delimitadores' '[ "$(modes_run "md_render hacker" | grep -c "^---$")" = 2 ]'
+t 'render: cuerpo presente' 'modes_run "md_render hacker" | grep -q "hacker etico"'
+t 'instalar escribe archivo' 'modes_run "md_install hacker" && [ -f "$MODT/hacker.md" ]'
+t 'instalado detectado' 'modes_run "md_installed hacker"'
+t 'instalar todos: 9' '[ "$(modes_run md_install_all)" = 9 ]'
+t 'cuenta instalados: 9' '[ "$(modes_run md_installed_count)" = 9 ]'
+printf 'mio\n' > "$MODT/pentest.md"
+t 'no pisa archivo ajeno (rc=2)' 'modes_run "md_install pentest"; [ $? = 2 ]'
+t 'contenido ajeno intacto' '[ "$(cat "$MODT/pentest.md")" = mio ]'
+t 'remove_all solo quita los de oci' 'modes_run md_remove_all >/dev/null; [ -f "$MODT/pentest.md" ] && [ ! -f "$MODT/hacker.md" ] && [ "$(modes_run md_installed_count)" = 0 ]'
+t 'remove no toca ajenos' '! modes_run "md_remove pentest" && [ -f "$MODT/pentest.md" ]'
+XQ="$TMPD/xdg"; mkdir -p "$XQ"
+t 'oci --modes list' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --modes list | grep -q 'hacker'"
+t 'oci --modes install hacker' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --modes install hacker >/dev/null && [ -f '$XQ/opencode/agents/hacker.md' ]"
+t 'oci --modes use guarda OC_MODE' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --modes use hacker >/dev/null && grep -qx 'OC_MODE=hacker' '$TMPD/config.env'"
+t 'oci --modes use ID malo rc=2' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --modes use nope >/dev/null 2>&1; [ \$? = 2 ]"
+t 'oci --modes remove all' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --modes remove all >/dev/null && [ ! -f '$XQ/opencode/agents/hacker.md' ] && ! grep -q '^OC_MODE=hacker' '$TMPD/config.env'"
+t 'oci --help lista --modes' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--modes'"
+PFX="$TMPD/pfx"; mkdir -p "$PFX/bin"
+cat > "$PFX/bin/opencode" <<OCEOF
+#!/usr/bin/env bash
+store="$TMPD/svcenv"
+case "\$1 \$2" in
+  "service get") [ "\$3" = env ] && [ -f "\$store" ] && cat "\$store"; exit 0;;
+  "service set") [ "\$3" = env ] && printf '%s' "\$5" > "\$store"; exit 0;;
+  "service unset") rm -f "\$store"; exit 0;;
+  "service status") echo stopped; exit 0;;
+esac
+exit 0
+OCEOF
+chmod 755 "$PFX/bin/opencode"
+modes_svc(){ env OCI_NO_MAIN=1 TMPD="$TMPD" OCI_STATE="$TMPD" XDG_CONFIG_HOME="$XQ" PREFIX="$PFX" OCUI_COLOR=off bash -c '. ./bin/oci.sh; load_cfg; '"$1"; }
+r1=$(modes_svc 'md_install_all >/dev/null; modes_set_active hacker; modes_apply_default; cat "$TMPD/svcenv"')
+t 'default agent: fija service env' '[ "$r1" = "{\"default_agent\":\"hacker\"}" ]'
+t 'default agent: quitar limpia env' 'modes_svc "modes_set_active \"\"; modes_apply_default && [ ! -f \"$TMPD/svcenv\" ]"'
+printf '{"otra":"cosa"}' > "$TMPD/svcenv"
+r2=$(modes_svc 'modes_set_active hacker; modes_apply_default; printf "|%s|" "$?"')
+r3=$(cat "$TMPD/svcenv")
+t 'default agent: no pisa env ajeno' '[ "$r2" = "|5|" ] && [ "$r3" = "{\"otra\":\"cosa\"}" ]'
+rm -f "$TMPD/svcenv"
+t 'modes_export define default_agent' 'modes_svc "modes_set_active hacker; modes_export; [ \"\$OPENCODE_CONFIG_CONTENT\" = \"{\\\"default_agent\\\":\\\"hacker\\\"}\" ]"'
+t 'modes_fix_active limpia modo borrado' 'modes_svc "modes_set_active hacker; rm -f \"\$(md_file hacker)\"; modes_fix_active; [ -z \"\$OC_MODE\" ]"'
 printf '\n[interfaz]\n'
 t '-V responde' "OCI_STATE='$TMPD' bash ./bin/oci.sh -V | grep -q '^2\.'"
 t 'help lista --update' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--update'"

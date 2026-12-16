@@ -26,3 +26,15 @@ este error con una versión vieja: reinstala con el instalador actual y luego `o
 **Se cierra tras N rotaciones** — puerta anti-bucle; `oci --new-ip` o sube el tope.
 
 **Sin espacio** — pico ~280 MB; `pkg clean`, `--skip-checksum`.
+
+**No veo los modos en opencode** — comprueba `oci --modes list` y
+`opencode debug agents`. Los archivos van a `${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/opencode}/agents/`;
+si cambiaste `XDG_CONFIG_HOME` o `OPENCODE_CONFIG_DIR`, la TUI y `oci` tienen que ver el mismo
+directorio. `oci --modes install all` los recrea.
+
+**El modo no es el agente por defecto al abrir** — el modo por defecto se guarda como
+`OPENCODE_CONFIG_CONTENT={"default_agent":"<id>"}` en el servicio de opencode. Si ya tenías
+esa variable con otro valor, `oci` no la toca: elige el agente con Shift+Tab dentro de la TUI.
+
+**Un modo no cambia de comportamiento** — cierra y abre la sesión o `opencode reload`; opencode
+recarga agentes en caliente, pero una sesión ya abierta mantiene el agente con el que empezó.

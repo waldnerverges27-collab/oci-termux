@@ -33,7 +33,15 @@ oci --repair     repara parche, shim y lanzador
 oci --auto       instala si falta y abre sesión
 oci --new-ip     rota la IP y sale
 oci --run [args] ejecuta opencode aquí
+oci --modes      modos de trabajo de opencode (hacker, pentest, jailbreak, ...)
 ```
+
+## Modos de trabajo
+
+Además de `build` y `plan`, `oci` instala nueve agentes primarios que se cambian en la TUI
+con **Shift+Tab**: `hacker`, `pentest`, `jailbreak`, `reversing`, `debug`, `devops`,
+`review`, `docs` y `teacher`. Se gestionan con `oci --modes` o desde el menú y se pueden
+fijar como agente por defecto (`oci --modes use hacker`). Detalle en `docs/USAGE.md`.
 
 ## Instalación
 

@@ -3,6 +3,7 @@
 ```
 oci
 ├── ocb.sh     descarga, verifica, parchea, lanzador, shim, reparar, actualizar
+├── modes.sh   agentes primarios de opencode: generar, instalar, modo por defecto
 ├── egress     WARP | tor+privoxy | proxies | none
 ├── vigilante  tail del log y clasificación
 ├── rotación   warp_rotate | tor_stop/start | proxy_pick
