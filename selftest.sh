@@ -184,10 +184,10 @@ t 'usque: register crea usque.json' '[ -s "$TMPD/usq/usque.json" ] && grep -q pr
 t 'usque: no deja warp.pid' '[ ! -e "$TMPD/usq/warp.pid" ] && [ ! -e "$TMPD/usq/warp.engine" ]'
 t 'usque: DRY no arranca' 'usqsh "DRY=1; WARP_MODE=usque; EGRESS=WARP; warp_start && echo PU=\$PROXY_URL" | grep -qx "PU=http://127.0.0.1:18086"'
 t 'usque: method_installed WARP' 'usqsh "WARP_MODE=usque; method_installed WARP && echo MI" | grep -qx MI'
-t 'usque: WARP_MODE warp-plus ignora usque' 'usqsh "WARP_MODE=warp-plus; EGRESS=WARP; warp_start 2>&1 || echo ERR=\$EGRESS_ERR" | grep -q "ERR=warp-plus ausente"'
-t 'usque: auto cae a usque si no hay warp-plus' 'usqsh "WARP_MODE=auto; EGRESS=WARP; warp_start 2>&1 || echo ERR=\$EGRESS_ERR" | grep -q "ERR=usque no abrio"'
-t 'usque: rotate con motor usque registra identidad nueva' 'rm -f "$TMPD/usq/launcher.log"; usqsh "warp_stop; echo usque > \$STATE_DIR/warp.engine; echo {} > \$STATE_DIR/usque.json; warp_rotate >/dev/null 2>&1; echo RC=\$?" | grep -qx RC=1 && grep -q "usque: registrando identidad MASQUE" "$TMPD/usq/launcher.log"'
-t 'usque: rotate con motor warp-plus conserva usque.json' 'usqsh "warp_stop; echo {} > \$STATE_DIR/usque.json; warp_rotate >/dev/null 2>&1; [ -e \$STATE_DIR/usque.json ] && echo KP" | grep -qx KP'
+t 'usque: WARP_MODE warp-plus ignora usque' 'usqsh "warp_installed(){ return 1; }; WARP_MODE=warp-plus; EGRESS=WARP; warp_start 2>&1 || echo ERR=\$EGRESS_ERR" | grep -q "ERR=warp-plus ausente"'
+t 'usque: auto cae a usque si no hay warp-plus' 'usqsh "warp_installed(){ return 1; }; WARP_MODE=auto; EGRESS=WARP; warp_start 2>&1 || echo ERR=\$EGRESS_ERR" | grep -q "ERR=usque no abrio"'
+t 'usque: rotate con motor usque registra identidad nueva' 'rm -f "$TMPD/usq/launcher.log"; usqsh "warp_installed(){ return 1; }; warp_stop; echo usque > \$STATE_DIR/warp.engine; echo {} > \$STATE_DIR/usque.json; warp_rotate >/dev/null 2>&1; echo RC=\$?" | grep -qx RC=1 && grep -q "usque: registrando identidad MASQUE" "$TMPD/usq/launcher.log"'
+t 'usque: rotate con motor warp-plus conserva usque.json' 'usqsh "warp_installed(){ return 1; }; warp_stop; echo {} > \$STATE_DIR/usque.json; warp_rotate >/dev/null 2>&1; [ -e \$STATE_DIR/usque.json ] && echo KP" | grep -qx KP'
 t 'oci --install-usque en help' 'OCI_STATE="$TMPD" bash ./bin/oci.sh --help | grep -q -- --install-usque'
 t 'usque: start no usa WARP_EXTRA' '! sed -n "/^usque_start()/,/^  gateway_ok/p" bin/oci.sh | grep -q WEXTRA'
 
@@ -198,8 +198,20 @@ cat > "$WRX/rel.json" <<'EOR'
 {"assets":[{"browser_download_url":"https://github.com/Diniboy1123/usque/releases/download/v5.0.0/checksums.txt"},{"browser_download_url":"https://github.com/Diniboy1123/usque/releases/download/v5.0.0/usque_5.0.0_android_arm64.zip"},{"browser_download_url":"https://github.com/Diniboy1123/usque/releases/download/v5.0.0/usque_5.0.0_linux_amd64.zip"}]}
 EOR
 t 'gh_asset: ignora checksums' '! OCI_NO_MAIN=1 bash -c ". ./bin/oci.sh; _gh_asset \"file://$WRX/rel.json\" \"usque_[^\\\"]*_android_arm64\\\\.zip\"" | grep -q checksums'
-# zip falso con usque
-mkdir -p "$WT/z" && printf '#!/usr/bin/env bash\necho fake\n' > "$WT/z/usque" && chmod 755 "$WT/z/usque" && ( cd "$WT/z" && zip -q "$WT/usque.zip" usque )
+# zip falso con usque, escrito en bash puro (Termux no trae zip(1))
+crc32of(){ local c=4294967295 b i; local -a bs; bs=($(od -An -tu1 -v "$1"))
+  for b in "${bs[@]}"; do c=$(( c ^ b )); for ((i=0;i<8;i++)); do if (( c & 1 )); then c=$(( (c >> 1) ^ 0xedb88320 )); else c=$(( c >> 1 )); fi; done; done
+  printf '%08x' $(( (c ^ 4294967295) & 4294967295 )); }
+mkzip(){ local out=$1 name=$2 src=$3 crc size n cdoff cdlen v
+  crc=$(crc32of "$src"); size=$(stat -c%s "$src"); n=${#name}
+  cdoff=$(( 30 + n + size )); cdlen=$(( 46 + n ))
+  lw(){ v=$1; for ((i=0;i<$2;i++)); do printf "\\$(printf '%03o' $(( v & 255 )))"; v=$(( v >> 8 )); done; }
+  { lw $((0x04034b50)) 4; lw 20 2; lw 0 2; lw 0 2; lw 0 2; lw 0 2; lw $((0x$crc)) 4; lw "$size" 4; lw "$size" 4; lw "$n" 2; lw 0 2; printf '%s' "$name"; cat "$src"
+    lw $((0x02014b50)) 4; lw 20 2; lw 20 2; lw 0 2; lw 0 2; lw 0 2; lw 0 2; lw $((0x$crc)) 4; lw "$size" 4; lw "$size" 4; lw "$n" 2; lw 0 2; lw 0 2; lw 0 2; lw 0 2; lw 0 4; lw 0 4; printf '%s' "$name"
+    lw $((0x06054b50)) 4; lw 0 2; lw 0 2; lw 1 2; lw 1 2; lw "$cdlen" 4; lw "$cdoff" 4; lw 0 2
+  } > "$out"; }
+mkdir -p "$WT/z" && printf '#!/usr/bin/env bash\necho fake\n' > "$WT/z/usque" && chmod 755 "$WT/z/usque" && mkzip "$WT/usque.zip" usque "$WT/z/usque"
+t 'mkzip genera zip valido' '( cd "$WT/z" && rm -f usque && unzip -o -q "$WT/usque.zip" && grep -q fake usque )'
 cp "$WT/usque.zip" "$WRX/usque_5.0.0_android_arm64.zip"
 t 'install_usque: falla 404 y acierta en la siguiente URL' 'OCI_NO_MAIN=1 OCI_STATE="$TMPD/wt" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$TMPD/wtp" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; mkdir -p \"\$PREFIX/bin\"; UN=\"$WRX\"; _warp_fetch \"\" usque\\* \"\$USQUE_BIN\" \"https://github.com/Diniboy1123/usque/releases/latest/download/usque_android_arm64.zip\" \"file://\$UN/usque_5.0.0_android_arm64.zip\" && echo OKU" | grep -qx OKU'
 t 'install_usque: deja el binario ejecutable' '[ -x "$TMPD/wtp/bin/usque" ] && head -n1 "$TMPD/wtp/bin/usque" | grep -q bash'
@@ -379,17 +391,13 @@ BASH_BIN=$(command -v bash 2>/dev/null || echo "$BASH")
 ENV_BIN=$(command -v env 2>/dev/null || true)
 [ -n "$SH_BIN" ] || SH_BIN=$BASH_BIN
 SS="$TMPD/sb"; mkdir -p "$SS/usr/bin" "$SS/usr/glibc/lib" "$SS/home/.opencode/libexec" "$SS/usr/tmp"
-printf '/* ld script */\nGROUP ( libc.so.6 )\n' > "$SS/usr/glibc/lib/libc.so"
-# timeout falso que imita al de bionic: falla si LD_LIBRARY_PATH trae un libc.so que no es ELF
+# Sin libc.so falso en este directorio: en Termux (bionic) el loader real rechaza cualquier libc.so
+# que no sea la suya y abortaria antes de la prueba. El timeout falso comprueba la variable, no el archivo.
+# timeout falso: imita al loader de Android/bionic, que falla si LD_LIBRARY_PATH apunta a una libc
+# que no es la suya. La prueba comprueba que sanity() no le pase LD_LIBRARY_PATH a esta utilidad.
 cat > "$SS/usr/bin/timeout" <<EOS
 #!$BASH_BIN
-if [ -n "\${LD_LIBRARY_PATH:-}" ]; then
-  for d in \${LD_LIBRARY_PATH//:/ }; do
-    if [ -e "\$d/libc.so" ] && [ "\$(head -c 4 "\$d/libc.so" 2>/dev/null | od -An -tx1 | tr -d ' ')" != "7f454c46" ]; then
-      echo 'CANNOT LINK EXECUTABLE "timeout": library "libc.so" has bad ELF magic' >&2; exit 1
-    fi
-  done
-fi
+case "\${LD_LIBRARY_PATH:-}" in *glibc*) echo 'CANNOT LINK EXECUTABLE "timeout": library "libc.so" has bad ELF magic' >&2; exit 1;; esac
 shift; exec "\$@"
 EOS
 chmod 755 "$SS/usr/bin/timeout"

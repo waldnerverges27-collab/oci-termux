@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.6.1"
+VERSION="2.6.2"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -181,7 +181,8 @@ _warp_fetch(){ local pat=$2 dst=$3 b u msg; shift 3
   rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; return 1; }
 WARP_PIN="1.2.6"
 install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local name pfx="https://github.com/bepass-org/warp-plus/releases" api="$pfx/latest"
+  local name pfx api
+  pfx="https://github.com/bepass-org/warp-plus/releases"; api="$pfx/latest"
   case "$(uname -m)" in aarch64|arm64) name=android-arm64;; x86_64|amd64) name=linux-amd64;; *) return 1;; esac
   if [ -n "${WARP_URL:-}" ]; then _warp_fetch "" 'warp-plus*' "$WARP_BIN" "$WARP_URL" || return 1
   else _warp_fetch "" 'warp-plus*' "$WARP_BIN" \
@@ -193,7 +194,8 @@ install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)
 # Los releases de usque se llaman usque_<version>_<plataforma>.zip, asi que el nombre exacto sale de la API.
 USQUE_PIN="5.0.0"
 install_usque(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local name pfx="https://github.com/Diniboy1123/usque/releases" api="$pfx/latest"
+  local name pfx api
+  pfx="https://github.com/Diniboy1123/usque/releases"; api="$pfx/latest"
   case "$(uname -m)" in aarch64|arm64) name=android_arm64;; x86_64|amd64) name=linux_amd64;; *) return 1;; esac
   if [ -n "${USQUE_URL:-}" ]; then _warp_fetch "" 'usque*' "$USQUE_BIN" "$USQUE_URL" || return 1
   else _warp_fetch "" 'usque*' "$USQUE_BIN" \
