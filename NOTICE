@@ -1,23 +1,22 @@
 # Aviso de origen
 
-Tres trabajos ajenos, todos MIT.
+La arquitectura actual ejecuta OpenCode y las herramientas Linux dentro de Debian, mediante
+`proot-distro`. No incorpora binarios compilados, no modifica ELF ni distribuye el antiguo
+constructor nativo de Termux.
 
-1. Motor: https://gitlab.com/jekooo/opencode-infinite — jeko, Richard-NDC, S1lent.
-   Reutilizado: clasificación regex, flujo rotación→prueba→reanudación, anti-bucle, guarda de
-   auth.json, nombres de ajustes. Cambiado: pkg sin sudo, sin systemd, WARP por warp-plus.
-   2.5.0: portado del lanzador Linux `linux-0.4.9` (copia de referencia en
-   `docs/ref/opencode-infinite-linux-0.4.9.sh.txt`): ruta AUTO por tiempo medido, WARP_EXTRA,
-   lista mínima y chequeo de API de proxies, candado de sesión, reintentos por racha y
-   accesos directos. `warp-cli`/`warp-svc`/`systemctl`/`sudo` —que no existen en Termux— se
-   sustituyeron por `warp-plus`.
+1. Lógica de sesiones y egress inspirada en
+   https://gitlab.com/jekooo/opencode-infinite — jeko, Richard-NDC y S1lent (MIT). Se adaptaron
+   la clasificación de errores, el flujo rotación→prueba→reanudación, el anti-bucle, la guarda
+   de `auth.json` y los ajustes; los servicios WARP/Tor/proxy se ejecutan ahora dentro del
+   guest Debian.
 
-2. Receta ELF: https://github.com/0xScodyx/opencode-termux — 0xScodyx.
-   Reutilizado: glibc-repo/runner, parche PT_INTERP, verificación sha512, forma del lanzador,
-   shim seccomp. Reimplementado en bash con menús, rollback y pruebas.
+2. WARP: https://github.com/bepass-org/warp-plus — bepass-org. El binario se obtiene del
+   release oficial durante la instalación guest; no está embebido en este repositorio.
+   WARP por MASQUE: https://github.com/Diniboy1123/usque — Diniboy1123 (MIT). El binario se
+   obtiene del release oficial si se necesita; no está embebido.
 
-3. WARP: https://github.com/bepass-org/warp-plus — bepass-org. Binario externo del release
-   oficial, no embebido.
-   WARP por MASQUE (2.6.0): https://github.com/Diniboy1123/usque — Diniboy1123 (MIT).
-   Binario externo del release oficial, no embebido; alternativa a warp-plus por TCP 443.
+3. OpenCode: https://github.com/anomalyco/opencode. Se instala dentro del guest Debian usando
+   Node.js/npm; no se incluye el ejecutable en este repositorio.
 
-OpenCode: https://github.com/anomalyco/opencode
+`proot-distro`, Debian y los paquetes guest son dependencias externas. Cada una conserva sus
+propios términos de licencia.

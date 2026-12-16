@@ -1,28 +1,56 @@
-# Arquitectura
+# Arquitectura Debian/proot-distro
 
+```text
+Termux (host)
+├── bin/oci.sh            CLI, configuración, sesiones, modos y mantenimiento
+├── bin/distro.sh         controlador proot-distro, bind mounts y enlaces administrados
+├── bin/distro-guest.sh   instalación y runtime ejecutados dentro de Debian
+└── proot-distro          rootfs Debian aislado a nivel de proceso (sin root Android)
+    ├── /opt/oci/bin      OpenCode y motores WARP opcionales
+    ├── /opt/oci/state    configuración/runtime montados desde Termux
+    ├── Tor + Privoxy     ruta TOR en el guest
+    └── herramientas     Node.js, Git, Python, compiladores y utilidades
 ```
-oci
-├── ocb.sh     descarga, verifica, parchea, lanzador, shim, reparar, actualizar
-├── modes.sh   agentes primarios de opencode: generar, instalar, modo por defecto
-├── maint.sh   copias de seguridad, restauracion, limpieza y registro
-├── egress     WARP | tor+privoxy | proxies | none
-├── vigilante  tail del log y clasificación
-├── rotación   warp_rotate | tor_stop/start | proxy_pick
-└── ejecución  $PREFIX/bin/opencode -> env glibc -> ~/.opencode/libexec/opencode
-```
 
-## Parche
+## Instalación y ejecución
 
-Validar ELF64 LE → leer `e_phoff`/`e_phentsize`/`e_phnum` → localizar `PT_INTERP` → extender el
-hueco sobre los `PT_NOTE` siguientes → escribir ruta + ceros → fijar `p_filesz`/`p_memsz` →
-anular NOTE → comprobar tamaño intacto. Hueco en 2.0.22: 96 bytes.
+`install.sh` instala las dependencias host y el CLI. La creación de Debian es opt-in: solicita
+confirmación de forma interactiva, acepta `OCI_DISTRO=1`/`OCI_DISTRO=0` en el instalador o
+puede ejecutarse explícitamente con `oci --install-distro`. El host resuelve el rootfs de
+`proot-distro`, copia el runtime guest y pasa una lista acotada de variables mediante `--env`.
 
-## Por qué no patchelf
+OpenCode se instala dentro del guest Debian con Node.js/npm. Las sesiones de OpenCode y los
+comandos de desarrollo se ejecutan con `proot-distro login`; el home compartido conserva la
+configuración de usuario compatible y el proyecto actual se monta como workspace. Las claves de
+proveedor solo se exportan a las sesiones a través de una allowlist. Los puertos de WARP,
+Privoxy y Tor son loopback del entorno guest.
 
-Reconstruye LOAD y baja la base 0x200000→0x1e0000; en ET_EXEC con direcciones absolutas eso
-desplaza cada referencia a `.rodata`/`.got` y mata el proceso.
+La instalación inicial crea enlaces de OpenCode, oci y herramientas dentro de Debian. El
+controlador guarda los destinos en `opt/oci/state/managed-links`: solo repara o elimina un
+enlace si su destino actual coincide con el registrado. Un symlink correcto preexistente no se
+reclama; un symlink cambiado o un archivo ajeno se conserva.
 
-## Por qué WARP primero
+## Egress en Debian
 
-Tor reparte pocas salidas y muy usadas; la primera IP suele estar gastada. WARP da identidad
-nueva por registro. Rotar = borrar `~/.cache/warp-plus` y rearrancar.
+El controlador mantiene las decisiones de ruta, mediciones, reintentos y vigilancia de logs.
+El runtime guest instala y administra motores WARP, Tor/Privoxy y proxies. WARP puede usar el
+cliente Cloudflare, `warp-plus` o `usque`; `usque` permite MASQUE por HTTP/2/TCP. Los trace y
+las comprobaciones de gateway se realizan desde Debian para validar la misma red que usa
+OpenCode.
+
+`NONE` significa que OpenCode sigue corriendo en Debian pero sale por conexión directa. No
+significa ejecutar el binario de forma nativa en Termux.
+
+## Datos y desinstalación
+
+El estado de oci se guarda en `~/.config/opencode-infinite`; el home compartido monta la
+configuración y los datos de OpenCode del usuario dentro de `/root`. Las carpetas de proyecto
+fuera del home se enlazan durante la sesión sin copiarlas.
+
+`oci --uninstall` elimina los binarios/runtimes de oci que administra y sus enlaces registrados,
+pero conserva el rootfs Debian, configuración, credenciales, backups, informes y datos. La
+eliminación completa del contenedor es una operación distinta (`oci --distro remove`) y exige
+confirmación.
+
+El constructor ELF nativo, el parche de `PT_INTERP`, el shim seccomp y el runtime glibc ya no
+forman parte de la arquitectura.
