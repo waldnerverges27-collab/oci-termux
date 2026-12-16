@@ -76,7 +76,8 @@ load_cfg(){ local i k v
   case $OC_EGRESS_DEFAULT in AUTO|ASK|WARP|TOR|PROXY|NONE) ;; *) OC_EGRESS_DEFAULT=AUTO ;; esac
   EGRESS=$OC_EGRESS_DEFAULT
   SETUP_DONE=$(cfg_get SETUP_DONE 0); load_patterns
-  COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0; }
+  COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0
+  [ "${OB_UI:-0}" = 1 ] && declare -F ui_apply_colors >/dev/null && ui_apply_colors; }
 pat_get(){ grep -q "^$1=" "$PATTERNS" 2>/dev/null || { printf '%s' "$2"; return 0; }
   local v def=$2; v=$(sed -n "s/^$1=//p" "$PATTERNS" | tail -n1 | tr -d '\r'); v=${v:-$def}
   printf '' | grep -Eq -- "$v" 2>/dev/null; [ $? = 2 ] && { log "patron '$1' invalido en patterns.conf; uso el de defecto"; v=$def; }
