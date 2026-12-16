@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.1.1"
+VERSION="2.2.0"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -138,8 +138,10 @@ warp_installed(){ need_cmd warp-plus; }
 install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
   local url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_android-arm64.zip" b
   case "$(uname -m)" in aarch64|arm64) ;; x86_64|amd64) url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_linux-amd64.zip";; *) return 1;; esac
+  [ -n "${WARP_URL:-}" ] && url="$WARP_URL"
   need_cmd unzip || pkg_install unzip; mkdir -p "$STATE_DIR/warp.x"
-  curl -fsSL -m 300 "$url" -o "$STATE_DIR/warp.zip" || { log 'descarga warp fallida'; return 1; }
+  if [ "${OB_UI:-0}" = 1 ]; then ui_download "$url" "$STATE_DIR/warp.zip" "warp-plus" || { log 'descarga warp fallida'; return 1; }
+  else curl -fsSL -m 300 "$url" -o "$STATE_DIR/warp.zip" || { log 'descarga warp fallida'; return 1; }; fi
   unzip -o -q "$STATE_DIR/warp.zip" -d "$STATE_DIR/warp.x" || return 1
   b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name 'warp-plus*' | head -n1)
   [ -n "$b" ] || return 1
@@ -326,7 +328,7 @@ ask_rotate(){ local ans=""; printf '\nLimite de tasa. Rotar? [s/N] '; IFS= read 
 egress_new(){ hunt_new; }
 rotar(){ case $EGRESS in AUTO|ASK) egress_auto WARP TOR PROXY;; *) egress_new;; esac; }
 setup_all(){ ensure_deps; FORCE="$FORCE" ob_install "${TARGET_VER:-}" || return 1
-  warp_installed || { say warn 'instalando WARP...'; install_warp || say warn 'WARP no instalado; seguira con Tor y proxies.'; }
+  warp_installed || { say info 'WARP no instalado: instalando...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP instalado'; } || say warn 'WARP no instalado; seguira con Tor y proxies.'; }
   [ -n "$OCI_SELF" ] && [ -f "$OCI_SELF" ] && { cp -f "$OCI_SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null; }
   [ -n "$OCB_LIB" ] && [ -f "$OCB_LIB" ] && { mkdir -p "$HOME/.opencode"; cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null; }
   cfg_set SETUP_DONE 1; SETUP_DONE=1; write_cmd; log 'instalacion completa'; }
@@ -420,20 +422,23 @@ cleanup(){ [ -t 1 ] && printf '%s[?25h%s[0m' "$ESC" "$ESC"; [ "${ROUTE_OWNED:-0}
   tor_stop 2>/dev/null || true; warp_stop 2>/dev/null || true; }
 trap cleanup EXIT
 if [ -z "${OCI_NO_MAIN:-}" ]; then
-  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""
+  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""; ACTION=""
   while [ $# -gt 0 ]; do case $1 in
     -h|--help) print_help; exit 0;; -V|--version) echo "$VERSION"; exit 0;;
     --auto) OPT_AUTO=1;; --quiet) OPT_QUIET=1;; --dry-run) DRY=1;; --force) FORCE=1;; --skip-checksum) SKIP_SUM=1;;
     --new-ip) NEWIP=1;; --target) TARGET_VER=${2:-}; shift;;
-    --install) load_cfg; setup_all && { say ok listo; exit 0; }; exit 1;;
-    --update) load_cfg; ob_update && { cfg_set SETUP_DONE 1; write_cmd; exit 0; }; exit 1;;
-    --repair) load_cfg; ob_repair; exit $?;; --doctor) load_cfg; doctor; exit $?;;
-    --install-warp) load_cfg; install_warp && { say ok instalado; exit 0; }; exit 1;;
-    --fix-seccomp) load_cfg; ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
-    --uninstall) load_cfg; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;; --status) load_cfg; status_menu; exit 0;;
+    --install|--update|--repair|--doctor|--install-warp|--fix-seccomp|--uninstall|--status) ACTION=$1;;
     --run) RUN=1; shift; RA+=("$@"); break;; --preset) PRESET=${2:-}; shift;;
     --) shift; RA+=("$@"); break;; -*) echo "opcion desconocida: $1" >&2; exit 2;; *) RA+=("$1");; esac; shift; done
   load_cfg
+  case $ACTION in
+    --install) setup_all && { say ok listo; exit 0; }; exit 1;;
+    --update) ob_update && { cfg_set SETUP_DONE 1; write_cmd; exit 0; }; exit 1;;
+    --repair) ob_repair; exit $?;; --doctor) doctor; exit $?;;
+    --install-warp) install_warp && { say ok instalado; exit 0; }; exit 1;;
+    --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
+    --uninstall) ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
+    --status) status_menu; exit 0;; esac
   SEL=0; MRES=0; ROUTE_READY=0
   if [ -n "$PRESET" ]; then EGRESS=${PRESET^^}; case $EGRESS in WARP|TOR|PROXY|NONE) ;; *) exit 2;; esac
     [ -x "$REAL_BIN" ] || setup_all; egress_up || { say err "$EGRESS no levanto."; exit 1; }; ROUTE_READY=1

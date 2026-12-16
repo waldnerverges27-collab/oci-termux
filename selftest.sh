@@ -6,9 +6,9 @@ ok(){ PASS=$((PASS+1)); printf '  \033[32mPASA\033[0m %s\n' "$*"; }
 no(){ FAIL=$((FAIL+1)); printf '  \033[31mFALLA\033[0m %s\n' "$*"; }
 t(){ if eval "$2"; then ok "$1"; else no "$1"; fi; }
 printf '\nAutopruebas oci\n\n[sintaxis]\n'
-for f in bin/oci.sh bin/ocb.sh install.sh uninstall.sh selftest.sh; do t "bash -n $f" "bash -n '$f' 2>/dev/null"; done
+for f in bin/oci.sh bin/ocb.sh bin/ui.sh install.sh uninstall.sh selftest.sh; do t "bash -n $f" "bash -n '$f' 2>/dev/null"; done
 printf '\n[estructura]\n'
-for f in VERSION LICENSE NOTICE README.md docs/USAGE.md; do t "existe $f" "[ -f '$f' ]"; done
+for f in VERSION LICENSE NOTICE README.md docs/USAGE.md docs/INSTALL.md bin/ui.sh; do t "existe $f" "[ -f '$f' ]"; done
 t 'sin proot' "! grep -q 'proot-distro login' bin/oci.sh bin/ocb.sh"
 t 'sin patchelf' "! grep -q 'patchelf --set-interpreter' bin/ocb.sh"
 printf '\n[parche ELF]\n'
@@ -56,5 +56,22 @@ for tag in CFG_OK AUTO_OK IP4_OK ROT_OK ASK_OK NOOP_OK WARP_OK IP6_OK IP6Z_OK IP
 printf '\n[interfaz]\n'
 t '-V responde' "OCI_STATE='$TMPD' bash ./bin/oci.sh -V | grep -q '^2\.'"
 t 'help lista --update' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--update'"
+t 'opcion desconocida rc=2' "OCI_STATE='$TMPD' bash ./bin/oci.sh --nope >/dev/null 2>&1; [ \$? = 2 ]"
+printf '\n[progreso]\n'
+P='OCI_ASCII=1 OCUI_COLOR=off OCI_NO_ANIM=1'
+t 'ui carga' "( . ./bin/ui.sh; declare -F ui_bar >/dev/null && declare -F ui_step_begin >/dev/null && declare -F ui_download >/dev/null )"
+t 'barra 50%' "[ \"\$(OCI_ASCII=1 bash -c '. ./bin/ui.sh; ui_bar 50 10')\" = '#####-----' ]"
+t 'barra 0/100' "[ \"\$(OCI_ASCII=1 bash -c '. ./bin/ui.sh; ui_bar 0 4; ui_bar 100 4')\" = '----####' ]"
+t 'tamano legible' "[ \"\$(. ./bin/ui.sh; ui_human 131421417)\" = '125.3 MB' ]"
+t 'tiempo legible' "[ \"\$(. ./bin/ui.sh; ui_time 125)\" = '2m05s' ]"
+t 'paso numerado' "OCI_ASCII=1 OCI_NO_ANIM=1 bash -c '. ./bin/ui.sh; ui_step_begin 2 6 prueba; ui_step_end' 2>&1 | grep -q '\[2/6\]'"
+t 'paso fin ok' "OCI_ASCII=1 OCI_NO_ANIM=1 bash -c '. ./bin/ui.sh; ui_step_begin 2 6 prueba; ui_step_end' 2>&1 | grep -q 'ok \[2/6\]'"
+t 'spinner plano sin TTY' "OCI_ASCII=1 OCI_NO_ANIM=1 bash -c '. ./bin/ui.sh; ui_spin_start x; ui_spin_done y' 2>&1 | grep -q 'x... y'"
+t 'download falla con rc' "OCI_ASCII=1 OCI_NO_ANIM=1 bash -c '. ./bin/ui.sh; ui_download file:///no/existe/x /tmp/no-x-\$\$ t 0' >/dev/null 2>&1; [ \$? != 0 ]"
+t 'download local ok' "OCI_ASCII=1 OCI_NO_ANIM=1 bash -c '. ./bin/ui.sh; printf hola > /tmp/oc-ui-src-\$\$; ui_download file:///tmp/oc-ui-src-\$\$ /tmp/oc-ui-dst-\$\$ t 4' >/dev/null 2>&1 && [ \"\$(cat /tmp/oc-ui-dst-*)\" = hola ]; rm -f /tmp/oc-ui-src-* /tmp/oc-ui-dst-*"
+t 'installer --help' "bash ./install.sh --help | grep -q 'OCI_REF'"
+t 'installer sin ui no rompe' "grep -q 'bin/ui.sh' install.sh && grep -q 'curl -fsSL' install.sh"
+t 'ocb usa ui_download' "grep -q 'ui_download' bin/ocb.sh"
+t 'oci usa ui_download' "grep -q 'ui_download' bin/oci.sh"
 rm -rf "$TMPD"
 printf '\n%d pasan, %d fallan\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]

@@ -3,6 +3,11 @@
 `oci` abre el menú: instalar o actualizar, reparar, abrir opencode, estado, diagnóstico,
 ajustes, informe, desinstalar.
 
+Las operaciones largas (`--install`, `--update`, `--repair`, `--install-warp` y las mismas
+desde el menú) muestran spinner, barra de descarga con velocidad y tiempo restante, y mensajes
+`✔`/`✗`. Sin terminal o con `OCI_NO_ANIM=1` se degrada a texto plano; `OCUI_COLOR=off` quita el
+color y `OCI_ASCII=1` evita unicode.
+
 ## Al agotarse el cupo
 
 1. El vigilante clasifica la línea del log.

@@ -21,8 +21,14 @@ case "$(uname -m)" in
   x86_64|amd64)  ARCH_TAG="linux-x64";   LOADER="ld-linux-x86-64.so.2";;
   *) ARCH_TAG=""; LOADER="";;
 esac
-ob_say(){ printf '%s\n' "$*"; }
-ob_die(){ printf '\033[31m%s\033[0m\n' "$*" >&2; return 1; }
+# interfaz de progreso (opcional: si no esta, se degrada a texto)
+OB_UI=0
+for _u in "${BASH_SOURCE[0]%/*}/ui.sh" "$HOME/.local/share/oci/ui.sh" "${STATE_DIR:+$STATE_DIR/ui.sh}" "$PREFIX/share/oci/ui.sh"; do
+  [ -n "$_u" ] && [ -f "$_u" ] && { . "$_u"; OB_UI=1; break; }
+done
+unset _u
+ob_say(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s%s%s %s\n' "$UI_CY" "$UI_DOT" "$UI_RST" "$*"; else printf '%s\n' "$*"; fi; }
+ob_die(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s%s%s %s\n' "$UI_RD" "$UI_NO" "$UI_RST" "$*" >&2; else printf '\033[31m%s\033[0m\n' "$*" >&2; fi; return 1; }
 ob_tools(){ local m miss=()
   for m in curl tar dd od wc gzip; do command -v "$m" >/dev/null || miss+=("$m"); done
   [ ${#miss[@]} -eq 0 ] || { ob_die "faltan herramientas: ${miss[*]}"; return 1; }; }
@@ -128,9 +134,19 @@ download_binary(){ local ver=$1 meta tarball integ shasum free_mb
     ob_say 'streaming sin verificar (poco espacio)'
     curl -fsSL -m 600 "$tarball" | tar -xz -O package/bin/opencode > "$REAL_BIN.tmp" || { ob_die 'descarga fallida'; return 1; }
   else
-    curl -fsSL -m 600 "$tarball" -o "$TMP/oc.tar.gz" || { ob_die 'descarga fallida'; return 1; }
-    verify_sha "$TMP/oc.tar.gz" "$integ" "$shasum" || { rm -f "$TMP/oc.tar.gz"; return 1; }
-    tar -xz -O package/bin/opencode -f "$TMP/oc.tar.gz" > "$REAL_BIN.tmp" || { ob_die 'extraccion fallida'; return 1; }
+    if [ "$OB_UI" = 1 ]; then
+      ui_download "$tarball" "$TMP/oc.tar.gz" "opencode $ver" || { ob_die 'descarga fallida'; return 1; }
+    else
+      curl -fsSL -m 600 "$tarball" -o "$TMP/oc.tar.gz" || { ob_die 'descarga fallida'; return 1; }
+    fi
+    if [ "$OB_UI" = 1 ]; then ui_do "verificando sha512" verify_sha "$TMP/oc.tar.gz" "$integ" "$shasum" || { rm -f "$TMP/oc.tar.gz"; return 1; }
+    else verify_sha "$TMP/oc.tar.gz" "$integ" "$shasum" || { rm -f "$TMP/oc.tar.gz"; return 1; }; fi
+    if [ "$OB_UI" = 1 ]; then ui_spin_start "extrayendo opencode"; fi
+    if tar -xz -O package/bin/opencode -f "$TMP/oc.tar.gz" > "$REAL_BIN.tmp"; then
+      [ "$OB_UI" = 1 ] && ui_spin_done
+    else
+      [ "$OB_UI" = 1 ] && ui_spin_fail; ob_die 'extraccion fallida'; rm -f "$TMP/oc.tar.gz"; return 1
+    fi
     rm -f "$TMP/oc.tar.gz"
   fi
   [ -s "$REAL_BIN.tmp" ] || { ob_die 'binario vacio'; return 1; }
@@ -183,13 +199,23 @@ ob_install(){ local ver=${1:-} cur
   if [ "$cur" = "$ver" ] && [ "${FORCE:-0}" != 1 ] && [ -x "$REAL_BIN" ]; then ob_say "ya instalado $ver"; return 0; fi
   ob_say "Instalando opencode $ver ($ARCH_TAG)..."
   download_binary "$ver" || return 1
-  elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }
+  if [ "$OB_UI" = 1 ]; then ui_do "parcheando PT_INTERP" elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }
+  else elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }; fi
   [ "$(elf_interp "$REAL_BIN.tmp")" = "$GLIBC_LIB/$LOADER" ] || { ob_die 'el parche no se aplico'; return 1; }
   local had_prev=0; [ -x "$REAL_BIN" ] && { cp -f "$REAL_BIN" "$REAL_BIN.prev"; had_prev=1; }
   mv -f "$REAL_BIN.tmp" "$REAL_BIN"; chmod 755 "$REAL_BIN"
   [ -f "${BASH_SOURCE[0]:-$0}" ] && cp -f "${BASH_SOURCE[0]:-$0}" "$INST" 2>/dev/null && chmod 755 "$INST" 2>/dev/null
-  write_wrapper; sanity; local r=$?
-  if [ "$r" = 159 ]; then ob_say 'SIGSYS: instalando shim...'; ensure_shim && write_wrapper && sanity; r=$?; fi
+  write_wrapper
+  if [ "$OB_UI" = 1 ]; then ui_spin_start "probando arranque"; fi
+  sanity; local r=$?
+  if [ "$OB_UI" = 1 ]; then case $r in 0) ui_spin_done;; 159) ui_spin_done 'pide shim'; ;; *) ui_spin_fail "codigo $r";; esac; fi
+  if [ "$r" = 159 ]; then ob_say 'SIGSYS: instalando shim...'
+    if [ "$OB_UI" = 1 ]; then ui_do "instalando shim (seccomp)" ensure_shim || { r=1; }; else ensure_shim || r=1; fi
+    if [ "$r" = 159 ]; then write_wrapper
+      if [ "$OB_UI" = 1 ]; then ui_spin_start "probando arranque con shim"; fi
+      sanity; r=$?
+      if [ "$OB_UI" = 1 ]; then case $r in 0) ui_spin_done;; *) ui_spin_fail "codigo $r";; esac; fi
+    fi; fi
   if [ "$r" != 0 ]; then ob_die "no arranca (codigo $r)."
     if [ "$had_prev" = 1 ]; then mv -f "$REAL_BIN.prev" "$REAL_BIN"; ob_say 'restaurada la anterior.'; else rm -f "$REAL_BIN"; fi
     return 1; fi

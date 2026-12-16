@@ -37,9 +37,25 @@ oci --run [args] ejecuta opencode aquí
 
 ## Instalación
 
+Un solo comando, sin clonar nada:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waldnerverges27-collab/oci-termux/main/install.sh | bash
+```
+
+O desde el repositorio descargado:
+
 ```bash
 bash install.sh
 ```
+
+El instalador hace todo solo: paquetes, glibc, opencode parcheado, WARP, lanzador, docs y
+autoprueba, con pasos numerados `[1/6]`, spinner, barra de descarga real y resumen final.
+Sin terminal (o con `OCI_NO_ANIM=1`) cae a texto plano legible en registros.
+
+Variables útiles: `OCI_REF` (rama, etiqueta o commit), `OCI_TARGET` (versión de opencode),
+`OCI_FORCE=1` (reinstala), `OCUI_COLOR=on|off`, `OCI_ASCII=1`, `OCI_NO_ANIM=1`.
+Detalle en `docs/INSTALL.md`.
 
 ## Licencia
 
