@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.6.0"
+VERSION="2.6.1"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -164,27 +164,43 @@ export_proxy(){ export NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,12
   if [ -n "${PROXY_URL:-}" ]; then export HTTP_PROXY="$PROXY_URL" HTTPS_PROXY="$PROXY_URL" ALL_PROXY="$PROXY_URL" http_proxy="$PROXY_URL" https_proxy="$PROXY_URL" all_proxy="$PROXY_URL"
   else unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; fi; }
 warp_installed(){ need_cmd warp-plus; }
-# _warp_fetch <url> <patron> <destino>: descarga un zip, saca el primer archivo que coincide y lo deja en <destino>
-_warp_fetch(){ local url=$1 pat=$2 dst=$3 b
-  need_cmd unzip || pkg_install unzip; rm -rf "$STATE_DIR/warp.x"; mkdir -p "$STATE_DIR/warp.x"
-  if [ "${OB_UI:-0}" = 1 ]; then ui_download "$url" "$STATE_DIR/warp.zip" "${dst##*/}" || { log 'descarga warp fallida'; return 1; }
-  else curl -fsSL -m 300 "$url" -o "$STATE_DIR/warp.zip" || { log 'descarga warp fallida'; return 1; }; fi
-  unzip -o -q "$STATE_DIR/warp.zip" -d "$STATE_DIR/warp.x" || return 1
-  b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name "$pat" | head -n1)
-  [ -n "$b" ] || return 1
-  mv -f "$b" "$dst"; chmod 755 "$dst"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; return 0; }
+# _gh_asset <api_releases_url> <patron>: nombre exacto del asset segun la API de GitHub (los releases de usque llevan la version en el nombre)
+_gh_asset(){ local j; j=$(curl -fsSL -m 20 "$1" 2>/dev/null) || return 1
+  printf '%s' "$j" | grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*"(https:[^"]+)"$/\1/' | grep -E "$2" | head -n1; }
+# _warp_fetch <url> <patron> <destino> [<url2> ...]: prueba cada URL; deja el binario que coincide en <destino>
+_warp_fetch(){ local pat=$2 dst=$3 b u msg; shift 3
+  need_cmd unzip || pkg_install unzip; WARP_FETCH_ERR=""
+  for u in "$@"; do [ -n "$u" ] || continue
+    rm -rf "$STATE_DIR/warp.x"; mkdir -p "$STATE_DIR/warp.x"
+    if [ "${OB_UI:-0}" = 1 ]; then ui_download "$u" "$STATE_DIR/warp.zip" "${dst##*/}" || { WARP_FETCH_ERR="descarga fallida: $u"; log "descarga fallida: $u"; continue; }
+    else msg=$(curl -fsSL -m 300 "$u" -o "$STATE_DIR/warp.zip" 2>&1) || { WARP_FETCH_ERR="${msg:-curl fallo}"; log "descarga fallida: $u ($msg)"; continue; }; fi
+    unzip -o -q "$STATE_DIR/warp.zip" -d "$STATE_DIR/warp.x" || { WARP_FETCH_ERR='zip invalido'; continue; }
+    b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name "$pat" | head -n1)
+    [ -n "$b" ] || { WARP_FETCH_ERR="zip sin $pat"; continue; }
+    mv -f "$b" "$dst"; chmod 755 "$dst"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; WARP_FETCH_ERR=""; return 0; done
+  rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; return 1; }
+WARP_PIN="1.2.6"
 install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_android-arm64.zip"
-  case "$(uname -m)" in aarch64|arm64) ;; x86_64|amd64) url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_linux-amd64.zip";; *) return 1;; esac
-  [ -n "${WARP_URL:-}" ] && url="$WARP_URL"
-  _warp_fetch "$url" 'warp-plus*' "$WARP_BIN" || return 1; log 'warp-plus instalado'; }
+  local name pfx="https://github.com/bepass-org/warp-plus/releases" api="$pfx/latest"
+  case "$(uname -m)" in aarch64|arm64) name=android-arm64;; x86_64|amd64) name=linux-amd64;; *) return 1;; esac
+  if [ -n "${WARP_URL:-}" ]; then _warp_fetch "" 'warp-plus*' "$WARP_BIN" "$WARP_URL" || return 1
+  else _warp_fetch "" 'warp-plus*' "$WARP_BIN" \
+      "$(_gh_asset "$api" "warp-plus_[^\"]*${name}\\.zip")" \
+      "$pfx/latest/download/warp-plus_${name}.zip" \
+      "$pfx/download/v${WARP_PIN}/warp-plus_${name}.zip" || return 1; fi
+  log 'warp-plus instalado'; }
 # install_usque: MASQUE de Cloudflare (usque, MIT) como alternativa a warp-plus cuando UDP esta bloqueado.
+# Los releases de usque se llaman usque_<version>_<plataforma>.zip, asi que el nombre exacto sale de la API.
+USQUE_PIN="5.0.0"
 install_usque(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
-  local url="https://github.com/Diniboy1123/usque/releases/latest/download/usque_android_arm64.zip" arch
-  case "$(uname -m)" in aarch64|arm64) arch=arm64;; x86_64|amd64) arch=amd64;; *) return 1;; esac
-  [ "$arch" = amd64 ] && url="https://github.com/Diniboy1123/usque/releases/latest/download/usque_linux_amd64.zip"
-  [ -n "${USQUE_URL:-}" ] && url="$USQUE_URL"
-  _warp_fetch "$url" 'usque*' "$USQUE_BIN" || return 1; log 'usque instalado'; }
+  local name pfx="https://github.com/Diniboy1123/usque/releases" api="$pfx/latest"
+  case "$(uname -m)" in aarch64|arm64) name=android_arm64;; x86_64|amd64) name=linux_amd64;; *) return 1;; esac
+  if [ -n "${USQUE_URL:-}" ]; then _warp_fetch "" 'usque*' "$USQUE_BIN" "$USQUE_URL" || return 1
+  else _warp_fetch "" 'usque*' "$USQUE_BIN" \
+      "$(_gh_asset "$api" "usque_[^\"]*_${name}\\.zip")" \
+      "$pfx/download/v${USQUE_PIN}/usque_${USQUE_PIN}_${name}.zip" \
+      "$pfx/latest/download/usque_${name}.zip" || return 1; fi
+  log 'usque instalado'; }
 usque_installed(){ [ -x "$USQUE_BIN" ] || need_cmd usque; }
 usque_cfg(){ printf '%s' "$STATE_DIR/usque.json"; }
 warp_running(){ port_open "$WARP_PORT"; }
@@ -525,8 +541,8 @@ egress_new(){ hunt_new; }
 rotar(){ case $EGRESS in AUTO|ASK) egress_auto WARP TOR PROXY;; *) egress_new;; esac; }
 setup_all(){ ensure_deps; declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet
   FORCE="$FORCE" ob_install "${TARGET_VER:-}" || return 1
-  warp_installed || { say info 'WARP no instalado: instalando warp-plus...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP (warp-plus) instalado'; } || say warn 'warp-plus no instalado; seguire con Tor y proxies.'; }
-  usque_installed || { say info 'Instalando usque (WARP MASQUE)...'; install_usque && { log 'usque instalado'; say ok 'WARP (usque) instalado'; } || say warn 'usque no instalado (opcional).'; }
+  warp_installed || { say info 'WARP no instalado: instalando warp-plus...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP (warp-plus) instalado'; } || say warn "warp-plus no instalado (${WARP_FETCH_ERR:-fallo}); seguire con Tor y proxies."; }
+  usque_installed || { say info 'Instalando usque (WARP MASQUE)...'; install_usque && { log 'usque instalado'; say ok 'WARP (usque) instalado'; } || say warn "usque no instalado (opcional): ${WARP_FETCH_ERR:-fallo}"; }
   [ -n "$OCI_SELF" ] && [ -f "$OCI_SELF" ] && { cp -f "$OCI_SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null; }
   [ -n "$OCB_LIB" ] && [ -f "$OCB_LIB" ] && { mkdir -p "$HOME/.opencode"; cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null; }
   modes_self_install; maint_self_install
@@ -713,8 +729,8 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
       clean_cli; exit 0;;
     --log) have_maint || { say err 'falta bin/maint.sh; reinstala con el instalador'; exit 1; }
       log_show "${LOGN:-40}"; exit 0;;
-    --install-warp) install_warp && { say ok instalado; exit 0; }; exit 1;;
-    --install-usque) install_usque && { say ok instalado; exit 0; }; exit 1;;
+    --install-warp) install_warp && { say ok instalado; exit 0; }; say err "warp-plus no instalado: ${WARP_FETCH_ERR:-fallo}"; exit 1;;
+    --install-usque) install_usque && { say ok instalado; exit 0; }; say err "usque no instalado: ${WARP_FETCH_ERR:-fallo}"; exit 1;;
     --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
     --uninstall) declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci" "$PREFIX/bin/opencode-warp" "$PREFIX/bin/opencode-tor" "$PREFIX/bin/opencode-proxy"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
     --status) status_menu; exit 0;; esac

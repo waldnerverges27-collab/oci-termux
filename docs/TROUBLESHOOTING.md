@@ -90,3 +90,9 @@ luego `usque`). `USQUE_HTTP2=1` usa HTTP/2 sobre TCP 443; `USQUE_HTTP2=0` usa QU
 identidad MASQUE vive en `~/.config/opencode-infinite/usque.json`; rotar la borra y registra
 otra. En redes que bloquean UDP, `usque` por HTTP/2 es la ruta WARP más probable que funcione;
 si tampoco, `oci --preset TOR` o `PROXY`.
+
+**`Descarga fallida: usque (curl: (22) ... 404)`** — corregido en 2.6.1: los releases de usque
+llevan la versión en el nombre (`usque_5.0.0_android_arm64.zip`), no `usque_android_arm64.zip`.
+Ahora `oci --install-usque` (y `--install-warp`) leen el nombre exacto de la API de GitHub y
+prueban después la versión fijada (`USQUE_PIN`/`WARP_PIN`) y la URL corta. Si todo falla, el
+aviso dice el motivo y la URL probada; también puedes pasar `USQUE_URL=...` con un espejo.

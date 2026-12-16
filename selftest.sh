@@ -191,6 +191,26 @@ t 'usque: rotate con motor warp-plus conserva usque.json' 'usqsh "warp_stop; ech
 t 'oci --install-usque en help' 'OCI_STATE="$TMPD" bash ./bin/oci.sh --help | grep -q -- --install-usque'
 t 'usque: start no usa WARP_EXTRA' '! sed -n "/^usque_start()/,/^  gateway_ok/p" bin/oci.sh | grep -q WEXTRA'
 
+
+# regresion 2.6.1: nombre exacto de los releases (usque_<version>_android_arm64.zip) y arreglo del 404
+WT="$TMPD/wt"; mkdir -p "$WT"
+cat > "$WRX/rel.json" <<'EOR'
+{"assets":[{"browser_download_url":"https://github.com/Diniboy1123/usque/releases/download/v5.0.0/checksums.txt"},{"browser_download_url":"https://github.com/Diniboy1123/usque/releases/download/v5.0.0/usque_5.0.0_android_arm64.zip"},{"browser_download_url":"https://github.com/Diniboy1123/usque/releases/download/v5.0.0/usque_5.0.0_linux_amd64.zip"}]}
+EOR
+t 'gh_asset: ignora checksums' '! OCI_NO_MAIN=1 bash -c ". ./bin/oci.sh; _gh_asset \"file://$WRX/rel.json\" \"usque_[^\\\"]*_android_arm64\\\\.zip\"" | grep -q checksums'
+# zip falso con usque
+mkdir -p "$WT/z" && printf '#!/usr/bin/env bash\necho fake\n' > "$WT/z/usque" && chmod 755 "$WT/z/usque" && ( cd "$WT/z" && zip -q "$WT/usque.zip" usque )
+cp "$WT/usque.zip" "$WRX/usque_5.0.0_android_arm64.zip"
+t 'install_usque: falla 404 y acierta en la siguiente URL' 'OCI_NO_MAIN=1 OCI_STATE="$TMPD/wt" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$TMPD/wtp" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; mkdir -p \"\$PREFIX/bin\"; UN=\"$WRX\"; _warp_fetch \"\" usque\\* \"\$USQUE_BIN\" \"https://github.com/Diniboy1123/usque/releases/latest/download/usque_android_arm64.zip\" \"file://\$UN/usque_5.0.0_android_arm64.zip\" && echo OKU" | grep -qx OKU'
+t 'install_usque: deja el binario ejecutable' '[ -x "$TMPD/wtp/bin/usque" ] && head -n1 "$TMPD/wtp/bin/usque" | grep -q bash'
+printf '%s\n' '_warp_fetch "" "usque*" "'"$TMPD"'/wtp/bin/usque2" "file:///no/existe/x.zip" || echo "ERR=$WARP_FETCH_ERR"' > "$TMPD/wt/f.sh"
+t 'install_usque: guarda motivo si todo falla' 'OCI_NO_MAIN=1 OCI_STATE="$TMPD/wt" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$TMPD/wtp" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; . \"$TMPD/wt/f.sh\"" 2>/dev/null | grep -q "ERR=descarga fallida"' 
+t 'install_usque: usa la API antes que la URL fija' 'grep -q "_gh_asset \"\$api\" \"usque_" bin/oci.sh && grep -q "USQUE_PIN=\"5.0.0\"" bin/oci.sh && grep -q "WARP_PIN=\"1.2.6\"" bin/oci.sh'
+t 'install_usque: USQUE_URL tiene prioridad' 'grep -q "if \[ -n \"\${USQUE_URL:-}\" \]" bin/oci.sh && grep -q "if \[ -n \"\${WARP_URL:-}\" \]" bin/oci.sh'
+t 'install_usque: fallo muestra motivo' 'grep -q "usque no instalado (opcional):" bin/oci.sh && grep -q "say err \"usque no instalado:" bin/oci.sh'
+t 'install_warp: avisa motivo' 'grep -q "WARP_FETCH_ERR:-fallo" bin/oci.sh'
+t 'instalador informa usque' 'grep -q "usque instalado (WARP MASQUE" install.sh && grep -q "usque ausente; WARP solo por warp-plus" install.sh' 
+
 printf '\n[modos]\n'
 MODT="$TMPD/modes"; mkdir -p "$MODT"
 modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }

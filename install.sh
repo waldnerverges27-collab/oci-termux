@@ -284,6 +284,11 @@ if [ "$OC_RC" = 0 ] && [ -x "$HOME/.opencode/libexec/opencode" ]; then
     ui_warn "warp-plus ausente; oci usara Tor y proxies"
     WARNS+=("warp-plus ausente")
   fi
+  if command -v usque >/dev/null 2>&1 || [ -x "$BIN_DIR/usque" ]; then
+    ui_ok "usque instalado (WARP MASQUE por TCP 443)"
+  else
+    ui_warn "usque ausente; WARP solo por warp-plus (instala con: oci --install-usque)"
+  fi
   ui_step_end
 else
   ui_bad "opencode no quedo instalado (codigo $OC_RC)"
