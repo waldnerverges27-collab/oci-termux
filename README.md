@@ -20,8 +20,10 @@ desechable y reanuda la misma conversación, sin `continue` visible.
 ## Egress
 
 `AUTO` (por defecto) prueba `WARP`, luego `TOR`, luego `PROXY`, y cae a `NONE` si nada
-funciona; `ASK` pregunta la ruta al abrir sesión. WARP usa `warp-plus`: WireGuard en espacio de
-usuario, sin TUN ni root. Rotar es borrar la identidad y rearrancar.
+funciona; `ASK` pregunta la ruta al abrir sesión. Cada ruta guarda su tiempo medido y `AUTO`
+empieza por la más rápida. WARP usa `warp-plus`: WireGuard en espacio de usuario, sin TUN ni
+root (no `warp-cli`/`warp-svc`, que no existen en Termux). Rotar es borrar la identidad y
+rearrancar. Con `WARP_EXTRA` se le pasan `--scan`, `--gool` o `--cfon --country XX`.
 
 ## Comandos
 

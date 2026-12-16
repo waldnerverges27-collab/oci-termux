@@ -69,3 +69,17 @@ se crean solas antes de cada `--install`/`--uninstall`; `oci --backup` las crea 
 tocar tu configuración ni tus agentes propios. Ver qué haría: `oci --clean --dry-run`.
 Si queda un `oci-install.*` en `$TMPDIR` es de una instalación interrumpida: `--clean` lo borra
 salvo que sea el directorio actual o que su instalador siga vivo.
+
+**`opencode-warp`, `opencode-tor`, `opencode-proxy`** — accesos directos creados en
+`$PREFIX/bin` al abrir sesión (2.5.0). Abren opencode en la carpeta actual con esa ruta fija;
+si la ruta no levanta, dicen el motivo y salen con código 1.
+
+**`opencode ya abierto en otra ventana`** — otra ventana de `oci` tiene una sesión viva (candado
+`session.lock`). Por defecto `OPEN` abre igual; `OC_OTHER_WINDOW=CLOSE` cierra la otra primero;
+`ASK` pregunta. Si el proceso del candado ya murió, no bloquea.
+
+**WARP no arranca en el móvil** — el script Linux usa `warp-cli`/`warp-svc` con `systemctl` y
+`sudo`; en Termux eso no existe. Aquí WARP es `warp-plus` sin root (`oci --install-warp`). Si
+`warp-plus` tampoco levanta, casi siempre es UDP bloqueado por la red: `oci` lo avisa al final de
+la ronda y conviene probar `oci --preset TOR`, otra Wi-Fi/datos, o `WARP_EXTRA="--scan"`.
+`--cfon --country US` mete Psiphon detrás de WARP pero usa más tiempo y datos.

@@ -20,7 +20,10 @@ color y `OCI_ASCII=1` evita unicode.
 ## Rutas
 
 `AUTO` (por defecto) prueba `WARP`, `TOR`, `PROXY` y cae a `NONE`; `ASK` pregunta en cada
-sesión. `WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siempre gastadas),
+sesión. Cada ruta que levanta guarda su tiempo en `~/.config/opencode-infinite/method_<RUTA>.ms`
+y, desde 2.5.0, `AUTO` empieza la cadena por **la ruta más rápida medida** (`auto_pick`, tomado
+del lanzador Linux) y sigue con las demás en orden `WARP`, `TOR`, `PROXY`, `NONE`. Sin medidas
+todavía, el orden es el de siempre. `WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siempre gastadas),
 `PROXY` (caduca), `NONE` (no rota). Tras 6 proxies quemados pasa solo a WARP.
 
 ## Protecciones
@@ -44,6 +47,30 @@ se sigue con conexión directa (`NONE`).
 ## Ajustes útiles
 
 `PROBE` (gasta cupo), `TARGET_COUNTRY`, `AUTO_ROTATE`, `ROTATE_STOP_COUNT`, `WATCH`.
+
+Del lanzador Linux (`linux-0.4.9`), portados en 2.5.0 con lo que sí existe en Termux:
+
+- `WARP_EXTRA`: opciones extra para `warp-plus`. Se aceptan `--scan` (escanea endpoints),
+  `--gool` (WARP dentro de WARP) y `--cfon --country XX` (salida por Psiphon en ese país).
+  Cualquier otra cosa se ignora.
+- `WARP_WAIT`: segundos esperando el puerto SOCKS de `warp-plus` (20 por defecto).
+- `PROXY_LIST_MIN_BYTES`: rechaza listas descargadas más cortas que eso (20 bytes; 0 = no).
+- `PROXY_API_CHECK` / `PROXY_API_CHECK_URL`: el proxy debe alcanzar también la API de
+  opencode (`https://api.opencode.ai/`) antes de aceptarlo.
+- `PROXY_ROT_MAX`: proxies quemados en una cacería antes de ofrecer pasar a `TOR` (pregunta;
+  en `--auto` no pregunta y, si hay WARP, pasa a WARP como siempre).
+- `OC_OTHER_WINDOW`: si otra ventana de `oci` tiene opencode abierto: `OPEN` (abrir igual),
+  `CLOSE` (cerrar la de la otra ventana) o `ASK` (preguntar; en `--auto` abre igual). El
+  candado es `~/.config/opencode-infinite/session.lock` (`pid` + hora de arranque).
+- La prueba por IP (`probe_ip`) usa `--standalone` si tu build de opencode lo acepta, para que
+  el servidor compartido no ignore el proxy.
+- Tras abrir sesión, `oci` crea los accesos directos `opencode-warp`, `opencode-tor` y
+  `opencode-proxy` en `$PREFIX/bin`: abren opencode aquí mismo con esa ruta fija
+  (equivalente a `oci --preset WARP|TOR|PROXY`).
+
+`warp-cli`, `warp-svc`, `systemctl` y `sudo` del script Linux **no existen en Termux** y no se
+portaron: WARP sigue siendo `warp-plus` (WireGuard en espacio de usuario, sin root). Ver
+`docs/TROUBLESHOOTING.md`.
 
 Patrones en `~/.config/opencode-infinite/patterns.conf`: `rotate=`, `ask=`, `noop=`, `tls=`.
 Si un patrón no compila, se usa el de defecto y se anota en el log.

@@ -5,6 +5,11 @@ Tres trabajos ajenos, todos MIT.
 1. Motor: https://gitlab.com/jekooo/opencode-infinite — jeko, Richard-NDC, S1lent.
    Reutilizado: clasificación regex, flujo rotación→prueba→reanudación, anti-bucle, guarda de
    auth.json, nombres de ajustes. Cambiado: pkg sin sudo, sin systemd, WARP por warp-plus.
+   2.5.0: portado del lanzador Linux `linux-0.4.9` (copia de referencia en
+   `docs/ref/opencode-infinite-linux-0.4.9.sh.txt`): ruta AUTO por tiempo medido, WARP_EXTRA,
+   lista mínima y chequeo de API de proxies, candado de sesión, reintentos por racha y
+   accesos directos. `warp-cli`/`warp-svc`/`systemctl`/`sudo` —que no existen en Termux— se
+   sustituyeron por `warp-plus`.
 
 2. Receta ELF: https://github.com/0xScodyx/opencode-termux — 0xScodyx.
    Reutilizado: glibc-repo/runner, parche PT_INTERP, verificación sha512, forma del lanzador,

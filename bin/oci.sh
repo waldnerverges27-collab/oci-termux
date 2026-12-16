@@ -3,7 +3,7 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.4.4"
+VERSION="2.5.0"
 if [ -z "${PREFIX:-}" ]; then
   if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
   elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
@@ -39,7 +39,7 @@ done
 unset _cand
 [ -n "$MAINT_LIB" ] && . "$MAINT_LIB"
 have_maint(){ declare -F backup_create >/dev/null 2>&1; }
-ROUTE_OWNED=0; EGRESS_ERR=""; PROBE_MODE=0
+ROUTE_OWNED=0; EGRESS_ERR=""; PROBE_MODE=0; PROXY_URL=""; LOCK="$STATE_DIR/session.lock"; LOCKED=0; OC_OTHER_WINDOW="ASK"; CRASH_STREAK=0; CRASH_LAST=0
 PAT_ROTATE_DEF='usage limit|out of usage|insufficient credits|payment required|free_limit|free-limit|free usage|ip (is )?blocked|blocked ip|403.*region|region.*403'
 PAT_ASK_DEF='rate limit|rate_limit_exceeded|too many requests|status(Code)?[=: ]*429|HTTP 429'
 PAT_NOOP_DEF='compaction|context length exceeded|context_length_exceeded|maximum context|model not found|invalid model|ProviderModelNotFound|content filter|content policy|content_policy'
@@ -47,15 +47,22 @@ PAT_TLS_DEF='ssl handshake failed|ssl error code|net_error -[0-9]+|cert_authorit
 OC_PAT="level=ERROR.*($PAT_ROTATE_DEF)"
 SK=(); SG=(); ST=(); SD=(); SL=(); SH=(); SO=()
 add_set(){ SK+=("$1"); SG+=("$2"); ST+=("$3"); SD+=("$4"); SL+=("$5"); SH+=("$6"); SO+=("${7:-}"); }
-add_set OC_EGRESS_DEFAULT Conexion enum AUTO Egress 'AUTO = WARP, TOR, PROXY. ASK pregunta.' AUTO,ASK,WARP,TOR,PROXY,NONE
+add_set OC_EGRESS_DEFAULT Conexion enum AUTO Egress 'AUTO = ruta mas rapida medida y cae a las demas. ASK pregunta.' AUTO,ASK,WARP,TOR,PROXY,NONE
+add_set OC_OTHER_WINDOW Conexion enum OPEN 'Si ya hay opencode' 'Otra ventana de oci con sesion: OPEN, CLOSE o ASK.' OPEN,CLOSE,ASK
 add_set WARP_PORT Warp num 8086 'Puerto SOCKS de WARP' 'SOCKS local de warp-plus.' 1:65535
 add_set WARP_HTTP_PORT Warp num 8119 'Puerto HTTP de WARP' 'Puente HTTP para opencode.' 1:65535
+add_set WARP_EXTRA Warp text '' 'Opciones de warp-plus' 'Extra: --scan, --cfon --country US, --gool.' ''
+add_set WARP_WAIT Warp num 20 'Espera WARP (s)' 'Maximo esperando el puerto SOCKS.' 5:120
 add_set TOR_SOCKS_PORT Tor num 9050 'Puerto SOCKS de Tor' 'SOCKS del Tor que arranca oci.' 1:65535
 add_set TOR_HTTP_PORT Tor num 8118 'Puerto HTTP del puente' 'Debe estar libre.' 1:65535
 add_set TOR_BOOTSTRAP_WAIT Tor num 120 'Espera bootstrap (s)' 'Maximo esperando circuito Tor.' 30:900
 add_set PROXY_LIST_URL Proxies text 'https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=protocolipport&format=text' 'Fuente de lista' 'URL o archivo. Se extraen ip:puerto.' ''
 add_set PROXY_TRY_MAX Proxies num 25 'Proxies por busqueda' 'Pruebas antes de rendirse.' 1:500
 add_set PROXY_PROBE_TIMEOUT Proxies num 8 'Timeout por proxy (s)' 'Segundos por prueba.' 1:120
+add_set PROXY_LIST_MIN_BYTES Proxies num 20 'Lista minima (bytes)' 'Lista descargada menor = se rechaza. 0 = no.' 0:1000000
+add_set PROXY_API_CHECK Proxies bool 0 'Probar API de opencode' 'El proxy debe alcanzar opencode.ai.' ''
+add_set PROXY_API_CHECK_URL Proxies text 'https://api.opencode.ai/' 'URL de la API' '' ''
+add_set PROXY_ROT_MAX Proxies num 10 'Proxies quemados' 'Antes de ofrecer Tor (manual).' 1:200
 add_set AUTO_ROTATE Rotacion bool 1 'Rotacion automatica' 'Rotar y reanudar al detectar limite.' ''
 add_set ROTATE_TRIES_MAX Rotacion num 4 'Intentos por ronda' 'Rotaciones por ronda.' 1:20
 add_set ROTATE_COOLDOWN Rotacion num 10 'Espera entre intentos (s)' 'Cloudflare limita registros rapidos.' 0:300
@@ -90,6 +97,7 @@ load_cfg(){ local i k v
     if [ "${ST[i]}" = num ] || [ "${ST[i]}" = bool ]; then [[ $v =~ ^[0-9]+$ ]] || v=${SD[i]}; fi
     printf -v "$k" '%s' "$v"; done
   case $OC_EGRESS_DEFAULT in AUTO|ASK|WARP|TOR|PROXY|NONE) ;; *) OC_EGRESS_DEFAULT=AUTO ;; esac
+  case ${OC_OTHER_WINDOW:-OPEN} in OPEN|CLOSE|ASK) ;; *) OC_OTHER_WINDOW=OPEN ;; esac
   EGRESS=$OC_EGRESS_DEFAULT
   SETUP_DONE=$(cfg_get SETUP_DONE 0); load_patterns
   COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0
@@ -187,13 +195,22 @@ warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null)
 warp_bridge(){ printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$WARP_HTTP_PORT" "$WARP_PORT" > "$STATE_DIR/privoxy-warp.conf"
   port_open "$WARP_HTTP_PORT" && return 0; need_cmd privoxy || return 1
   privoxy --no-daemon "$STATE_DIR/privoxy-warp.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_HTTP_PORT" up 10; }
+# warp_extra_args: solo se aceptan las opciones utiles de warp-plus; el resto se ignora.
+warp_extra_args(){ WEXTRA=(); local tok i n; local -a w=()
+  [ -n "${WARP_EXTRA:-}" ] || return 0
+  read -r -a w <<< "$WARP_EXTRA"; n=${#w[@]}
+  for ((i=0;i<n;i++)); do tok=${w[i]}; case $tok in
+    --scan|--gool|--cfon) WEXTRA+=("$tok");;
+    --country) [ "${w[i+1]:-}" ] && [[ ${w[i+1]} =~ ^[A-Za-z]{2}$ ]] && { WEXTRA+=(--country "${w[i+1]^^}"); i=$((i+1)); };;
+  esac; done; return 0; }
 warp_start(){ warp_installed || { log 'warp-plus ausente'; EGRESS_ERR='warp-plus ausente'; return 1; }
   ROUTE_OWNED=1
   [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; return 0; }
   mkdir -p "$STATE_DIR"
-  if ! warp_running; then : > "$STATE_DIR/warp.log"
-    warp-plus -b "127.0.0.1:$WARP_PORT" -4 >>"$STATE_DIR/warp.log" 2>&1 & local wp=$!; echo "$wp" > "$STATE_DIR/warp.pid"
-    local i; for ((i=0;i<25;i++)); do port_open "$WARP_PORT" && break; kill -0 "$wp" 2>/dev/null || break; sleep 1; done
+  if ! warp_running; then : > "$STATE_DIR/warp.log"; warp_extra_args
+    local wwait=${WARP_WAIT:-20}; [ "$wwait" -ge 5 ] 2>/dev/null || wwait=20
+    warp-plus -b "127.0.0.1:$WARP_PORT" -4 "${WEXTRA[@]}" >>"$STATE_DIR/warp.log" 2>&1 & local wp=$!; echo "$wp" > "$STATE_DIR/warp.pid"
+    local i; for ((i=0;i<wwait;i++)); do port_open "$WARP_PORT" && break; kill -0 "$wp" 2>/dev/null || break; sleep 1; done
     if ! port_open "$WARP_PORT"; then rm -f "$STATE_DIR/warp.pid"
       EGRESS_ERR=$(warp_why); [ -n "$EGRESS_ERR" ] || EGRESS_ERR='warp-plus no abrio el puerto'
       log "warp no abrio puerto: $EGRESS_ERR"; return 1; fi; fi
@@ -225,11 +242,13 @@ tor_stop(){ local tp pp; tp=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
   [ -n "$tp" ] && pid_cmdline "$tp" | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
   pp=$(cat "$STATE_DIR/privoxy.pid" 2>/dev/null)
   [ -n "$pp" ] && pid_cmdline "$pp" | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
-proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 budget=60 deadline remaining
+proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 budget=60 deadline remaining code
   [ "${PROBE_MODE:-0}" = 1 ] && budget=30
   deadline=$((SECONDS + budget))
   if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL" 2>/dev/null); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" 2>/dev/null | head -c 1048576); fi
   [ -n "$raw" ] || { EGRESS_ERR='sin lista de proxies'; log 'lista de proxies vacia'; return 1; }
+  if [ "${PROXY_LIST_MIN_BYTES:-0}" -gt 0 ] && [ "$(printf '%s' "$raw" | wc -c)" -lt "$PROXY_LIST_MIN_BYTES" ]; then
+    EGRESS_ERR="lista de proxies demasiado corta ($(printf '%s' "$raw" | wc -c) < $PROXY_LIST_MIN_BYTES bytes)"; log "proxy_pick: $EGRESS_ERR"; return 1; fi
   list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
   [ -n "$list" ] || { EGRESS_ERR='lista de proxies sin ip:puerto'; log 'lista de proxies sin ip:puerto'; return 1; }
   while IFS= read -r p; do tries=$(( tries + 1 )); [ "$tries" -gt "$PROXY_TRY_MAX" ] && break
@@ -238,17 +257,37 @@ proxy_pick(){ EGRESS_ERR=""; local raw list p tries=0 budget=60 deadline remaini
     [ "$remaining" -gt "$PROXY_PROBE_TIMEOUT" ] && remaining=$PROXY_PROBE_TIMEOUT
     [ "$DRY" = 1 ] && { PROXY_URL="http://$p"; return 0; }
     curl -s -m "$remaining" -x "http://$p" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || continue
+    if [ "${PROXY_API_CHECK:-0}" = 1 ] && [ -n "${PROXY_API_CHECK_URL:-}" ]; then
+      code=$(curl -s -o /dev/null -w '%{http_code}' -m "$remaining" -x "http://$p" "$PROXY_API_CHECK_URL" 2>/dev/null)
+      [ "$code" = 000 ] || [ -z "$code" ] && continue; fi
     PROXY_URL="http://$p"; return 0; done <<< "$list"
   EGRESS_ERR="ningun proxy respondio ($tries probados)"; log "proxy_pick: $EGRESS_ERR"; return 1; }
 method_installed(){ case $1 in WARP) warp_installed;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; NONE) return 0;; *) return 1;; esac; }
-egress_up(){ PROXY_URL=""; EGRESS_ERR=""
-  case $EGRESS in AUTO|ASK) egress_up_auto;; WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; NONE) return 0;; *) return 1;; esac; }
+now_ms(){ local t; t=$(date +%s%3N 2>/dev/null); [[ $t =~ ^[0-9]{13,}$ ]] && { printf '%s' "$t"; return 0; }; printf '%s000' "$(date +%s)"; }
+method_ms(){ local v; v=$(cat "$STATE_DIR/method_$1.ms" 2>/dev/null); [[ $v =~ ^[0-9]+$ ]] && printf '%s' "$v"; }
+# auto_pick: la ruta instalada mas rapida segun la ultima medicion; vacio = ninguna medida aun.
+auto_pick(){ local m ms best="" bestms=""
+  for m in WARP TOR PROXY; do method_installed "$m" || continue
+    ms=$(method_ms "$m"); [ -n "$ms" ] || continue
+    if [ -z "$bestms" ] || [ "$ms" -lt "$bestms" ]; then best=$m; bestms=$ms; fi; done
+  printf '%s' "$best"; }
+egress_up(){ local t0; PROXY_URL=""; EGRESS_ERR=""; t0=$(now_ms)
+  case $EGRESS in AUTO|ASK) egress_up_auto;; WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; NONE) return 0;; *) return 1;; esac || return 1
+  if [ -n "${PROXY_URL:-}" ] && [ "${DRY:-0}" != 1 ]; then printf '%s' $(( $(now_ms) - t0 )) > "$STATE_DIR/method_$EGRESS.ms"; fi
+  return 0; }
 egress_up_auto(){ local m; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { log 'egress: directo'; say warn '  ninguna ruta con tunel levanto; uso conexion directa (NONE).'; return 0; }
     egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
 egress_rotate(){ PROXY_URL=""; EGRESS_ERR=""; case $EGRESS in WARP) warp_rotate;; TOR) tor_stop; tor_start;; PROXY) proxy_pick;; *) return 1;; esac; }
-egress_auto(){ local m; PROBE_MODE=1
-  for m in "$@"; do method_installed "$m" || continue; EGRESS=$m
+egress_auto(){ local m first="" found=0; local -a order=(); PROBE_MODE=1
+  first=$(auto_pick)
+  if [ -n "$first" ]; then for m in "$@"; do [ "$m" = "$first" ] && found=1; done; fi
+  [ "$found" = 1 ] || first=""
+  for m in "$@"; do [ "$m" = "$first" ] && continue; order+=("$m"); done
+  [ -n "$first" ] && order=("$first" "${order[@]}")
+  [ ${#order[@]} -gt 0 ] || { PROBE_MODE=0; return 1; }
+  [ -n "$first" ] && log "auto: ruta mas rapida medida: $first"
+  for m in "${order[@]}"; do method_installed "$m" || continue; EGRESS=$m
     [ "$m" = NONE ] && { PROXY_URL=""; PROBE_MODE=0; say warn '  ninguna ruta con tunel levanto; uso conexion directa (NONE).'; return 0; }
     say info "Probando ruta $m..."; egress_new && { PROBE_MODE=0; return 0; }; egress_down; done; PROBE_MODE=0; return 1; }
 egress_down(){ case $EGRESS in WARP|AUTO) warp_stop 2>/dev/null || true;; TOR) tor_stop 2>/dev/null || true;; esac; PROXY_URL=""; }
@@ -268,9 +307,11 @@ oc_run(){ local folder=$1; shift; export_proxy
   ( cd "$folder" && "$WRAP" "$@" ); }
 probe_ip(){ [ "$PROBE" = 1 ] || return 0; [ "$DRY" = 1 ] && return 0
   local out rc sid pm=(); [ -n "$PROBE_MODEL" ] && pm=(--model "$PROBE_MODEL")
+  # --standalone: el servidor compartido ignora el proxy; sin el, la prueba mediria otra ruta.
+  "$WRAP" run --help 2>&1 | grep -q -- --standalone && pm+=(--standalone)
   out=$(oc_run "$HOME" run --format json "${pm[@]}" 'reply with the word ok' 2>&1); rc=$?
   sid=$(printf '%s' "$out" | grep -o 'ses_[A-Za-z0-9]*' | head -n1)
-  [ -n "$sid" ] && "$WRAP" session delete "$sid" >/dev/null 2>&1
+  [ -n "$sid" ] && oc_run "$HOME" session delete "$sid" >/dev/null 2>&1
   printf '%s' "$out" | grep -Eiq "$OC_PAT|usage limit|rate limit|out of usage|insufficient credits|payment required|free usage" && return 1
   [ "$rc" = 0 ] && return 0; return 2; }
 hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="" seen="" same=0 end
@@ -302,7 +343,10 @@ hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="
       0) return 0 ;;
       1) burned=$(( burned + 1 )); say warn '  IP quemada'
          [ "$IP_FIND_MAX" -gt 0 ] && [ "$burned" -ge "$IP_FIND_MAX" ] && return 1
-         [ "$EGRESS" = PROXY ] && [ "$burned" -ge 6 ] && warp_installed && { say warn 'paso a WARP'; EGRESS=WARP; burned=0; } ;;
+         if [ "$EGRESS" = PROXY ] && [ "$burned" -ge 6 ] && warp_installed; then say warn 'paso a WARP'; EGRESS=WARP; burned=0
+         elif [ "$EGRESS" = PROXY ] && [ "$burned" -ge "${PROXY_ROT_MAX:-10}" ]; then burned=0
+           if [ "${OPT_AUTO:-0}" != 1 ] && [ "${OPT_QUIET:-0}" != 1 ] && method_installed TOR && confirm 'Muchos proxies quemados. Paso la caceria a TOR?'; then
+             say info '  paso a TOR en esta caceria.'; EGRESS=TOR; fi; fi ;;
       *) broken=$(( broken + 1 )); say err "  prueba rota ($broken/$PROBE_BROKEN_MAX)"; [ "$broken" -ge "$PROBE_BROKEN_MAX" ] && return 1; ;; esac
     sleep "$interval"; done; return 1; }
 token_guard(){ local auth="$DATA_DIR/auth.json"
@@ -351,7 +395,38 @@ resume_run(){ local folder=$1 msg=$RESUME_MSG a=()
   [ "$rc" = 124 ] && return 124
   grep -Eiq "$OC_PAT|usage limit|out of usage|insufficient credits|payment required" "$STATE_DIR/resume.out" "$STATE_DIR/resume.err" 2>/dev/null && return 2
   return $rc; }
-run_session(){ local folder=$1; shift; local cont="" start rc wpid retries=0
+# pid_start <pid>: campo 22 de /proc/PID/stat (hora de arranque); con el pid evita matar un proceso reciclado.
+pid_start(){ local s f; read -r s 2>/dev/null < "/proc/$1/stat" || return 1; read -ra f <<< "${s##*) }"; printf '%s' "${f[19]}"; }
+other_open(){ local p st; [ -s "$LOCK" ] || return 1; read -r p st < "$LOCK" || return 1
+  [[ $p =~ ^[0-9]+$ ]] && [ "$p" != "$$" ] || return 1
+  kill -0 "$p" 2>/dev/null || return 1
+  [ -z "$st" ] || [ "$(pid_start "$p")" = "$st" ]; }
+lock_take(){ local st; st=$(pid_start "$$"); printf '%s %s\n' "$$" "$st" > "$LOCK"; LOCKED=1; }
+lock_free(){ local p; if [ "${LOCKED:-0}" = 1 ] && [ -s "$LOCK" ]; then read -r p _ < "$LOCK" || true; [ "$p" = "$$" ] && rm -f "$LOCK"; fi; LOCKED=0; return 0; }
+# other_window_check: otra ventana de oci ya tiene opencode abierto. OPEN sigue igual, CLOSE la cierra, ASK pregunta.
+other_window_check(){ local c=${OC_OTHER_WINDOW:-OPEN} to
+  other_open || return 0
+  [ "${OPT_AUTO:-0}" = 1 ] && [ "$c" = ASK ] && c=OPEN
+  if [ "$c" = ASK ]; then
+    if [ ! -t 0 ] || [ ! -t 1 ]; then c=OPEN; else
+      reset_items; item 'Cerrar la otra y seguir' '' 'Detiene el opencode de la otra ventana.'; item 'Abrir igual' '' 'Dos opencode a la vez.'; item 'Salir' '' 'No hacer nada.'
+      SEL=0; menu 'opencode ya abierto en otra ventana'; case $MRES in 0) c=CLOSE;; 1) c=OPEN;; *) return 1;; esac; fi; fi
+  if [ "$c" = CLOSE ]; then log 'otra ventana: se cierra su opencode (OC_OTHER_WINDOW=CLOSE)'; stop_opencode
+  else log 'otra ventana: abro igual'; fi; return 0; }
+CRASH_STREAK=0; CRASH_LAST=0
+# crash_retry <rc>: 0 = reintentar en la misma ruta, 1 = 3 caidas en 10 min (parar), 2 = NONE (no reintentar)
+crash_retry(){ local now wait; now=$(date +%s)
+  [ $(( now - CRASH_LAST )) -gt 600 ] && CRASH_STREAK=0
+  CRASH_LAST=$now; CRASH_STREAK=$(( CRASH_STREAK + 1 ))
+  log "opencode error: codigo $1 racha $CRASH_STREAK egress=$EGRESS"
+  if [ "$CRASH_STREAK" -gt 2 ]; then say err "opencode fallo $CRASH_STREAK veces en 10 minutos; no lo reinicio en bucle. Detalle en $LOG."; return 1; fi
+  [ "$EGRESS" = NONE ] && return 2
+  wait=$(( CRASH_STREAK * 2 ))
+  say warn "salida $1; reintento $CRASH_STREAK de 2 en la misma ruta en ${wait}s"; sleep "$wait"; return 0; }
+run_session(){ local folder=$1; shift
+  other_window_check || return 1
+  lock_take; _run_session_inner "$folder" "$@"; local rc=$?; lock_free; return $rc; }
+_run_session_inner(){ local folder=$1; shift; local cont="" start rc wpid=0
   [ -d "$folder" ] || { say err "no existe: $folder"; return 1; }
   printf '%s' "$folder" > "$LAST_FOLDER"
   declare -F modes_export >/dev/null 2>&1 && modes_export
@@ -376,13 +451,11 @@ run_session(){ local folder=$1; shift; local cont="" start rc wpid retries=0
       [ "$rc" = 2 ] || [ "$rc" = 124 ] && { say warn 'IP nueva tambien limitada.'; cont=1; continue; }
       cont=1; continue; fi
     case $rc in 0|130|143) return 0 ;; esac
-    [ "$EGRESS" = NONE ] && { say warn "salida $rc."; return 0; }
-    retries=$(( retries + 1 ))
-    [ "$retries" -le 2 ] || { say err "fallo repetido (rc=$rc); me rindo."; return 1; }
-    say warn "salida $rc; reintento $retries/2"; sleep 2
+    crash_retry "$rc"; case $? in
+      1) return 1 ;;
+      2) say warn "salida $rc (conexion directa: sin reintento)."; return 0 ;; esac
     resume_run "$folder" >/dev/null 2>&1; rc=$?
     [ "$rc" = 2 ] && { : > "$LIMIT_FLAG"; cont=1; continue; }
-    [ "$rc" = 124 ] && { cont=1; continue; }
     cont=1; done; }
 ask_rotate(){ local ans=""; printf '\nLimite de tasa. Rotar? [s/N] '; IFS= read -t 60 -r ans || true
   [[ ${ans,,} == s || ${ans,,} == si || ${ans,,} == sí || ${ans,,} == y || ${ans,,} == yes ]]; }
@@ -428,8 +501,13 @@ dev_pull(){ local s0 s1 st f src
   for f in ocb.sh ui.sh; do [ -f "$st/$f" ] && cp -f "$st/$f" "$HOME/.opencode/$f"; done
   rm -rf "$st"; log 'dev: motor actualizado desde el repo'; return 0; }
 write_cmd(){ [ -n "$PREFIX" ] || return 1; mkdir -p "$PREFIX/bin" || return 1
-  printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$STATE_DIR/oci.sh" > "$PREFIX/bin/oci"; chmod 755 "$PREFIX/bin/oci"; }
-uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; }
+  local p d="$STATE_DIR/oci.sh"
+  printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$d" > "$PREFIX/bin/oci"; chmod 755 "$PREFIX/bin/oci"
+  # accesos directos: opencode-tor / opencode-warp / opencode-proxy abren opencode aqui con esa ruta
+  for p in warp tor proxy; do
+    printf '#!/usr/bin/env bash\nexec bash "%s" --preset %s -- "$@"\n' "$d" "${p^^}" > "$PREFIX/bin/opencode-$p"; chmod 755 "$PREFIX/bin/opencode-$p"; done
+  return 0; }
+uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci" "$PREFIX/bin/opencode-warp" "$PREFIX/bin/opencode-tor" "$PREFIX/bin/opencode-proxy"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; }
 status_menu(){ local st
   while :; do reset_items
     st=$([ -x "$REAL_BIN" ] && echo "instalado $(installed_version)" || echo 'no instalado')
@@ -536,7 +614,7 @@ oci $VERSION - OpenCode Infinite para Termux (nativo)
   oci -V             version
 EOF
 }
-cleanup(){ [ -t 1 ] && printf '%s[?25h%s[0m' "$ESC" "$ESC"; [ "${ROUTE_OWNED:-0}" = 1 ] || return 0
+cleanup(){ [ -t 1 ] && printf '%s[?25h%s[0m' "$ESC" "$ESC"; lock_free; [ "${ROUTE_OWNED:-0}" = 1 ] || return 0
   tor_stop 2>/dev/null || true; warp_stop 2>/dev/null || true; }
 trap cleanup EXIT
 if [ -z "${OCI_NO_MAIN:-}" ]; then
@@ -570,7 +648,7 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
       log_show "${LOGN:-40}"; exit 0;;
     --install-warp) install_warp && { say ok instalado; exit 0; }; exit 1;;
     --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
-    --uninstall) declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
+    --uninstall) declare -F backup_create_quiet >/dev/null 2>&1 && backup_create_quiet; uninstall_modes; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci" "$PREFIX/bin/opencode-warp" "$PREFIX/bin/opencode-tor" "$PREFIX/bin/opencode-proxy"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
     --status) status_menu; exit 0;; esac
   if [ -n "$MODES" ]; then have_modes || { say err 'falta bin/modes.sh; reinstala con el instalador'; exit 1; }
     if [ ${#MA[@]} -eq 0 ]; then modes_cli menu; else modes_cli "${MA[@]}"; fi; exit $?; fi
