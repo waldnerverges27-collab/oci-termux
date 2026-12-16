@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ocb - constructor de opencode nativo para Termux. Parte de oci. MIT.
 # Parche ELF de PT_INTERP. NO usar patchelf: es ET_EXEC, patchelf -> SIGSEGV.
+PREFIX="${PREFIX:-}"
 GLIBC_PREFIX="$PREFIX/glibc"
 GLIBC_LIB="$GLIBC_PREFIX/lib"
 OC_HOME="$HOME/.opencode"
@@ -20,8 +21,15 @@ case "$(uname -m)" in
   x86_64|amd64)  ARCH_TAG="linux-x64";   LOADER="ld-linux-x86-64.so.2";;
   *) ARCH_TAG=""; LOADER="";;
 esac
-ob_say(){ printf '%s\n' "$*"; }
-ob_die(){ printf '\033[31m%s\033[0m\n' "$*" >&2; return 1; }
+# interfaz de progreso (opcional: si no esta, se degrada a texto)
+OB_UI=0
+for _u in "${BASH_SOURCE[0]%/*}/ui.sh" "$HOME/.local/share/oci/ui.sh" "${STATE_DIR:+$STATE_DIR/ui.sh}" "$PREFIX/share/oci/ui.sh"; do
+  [ -n "$_u" ] && [ -f "$_u" ] && { . "$_u"; OB_UI=1; break; }
+done
+unset _u
+ob_say(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s\n' "$*"; else printf '%s\n' "$*"; fi; }
+ob_raw(){ printf '%s\n' "$*"; }
+ob_die(){ if [ "$OB_UI" = 1 ] && [ -t 1 ]; then printf '     %s%s%s %s\n' "$UI_RD" "$UI_NO" "$UI_RST" "$*" >&2; else printf '\033[31m%s\033[0m\n' "$*" >&2; fi; return 1; }
 ob_tools(){ local m miss=()
   for m in curl tar dd od wc gzip; do command -v "$m" >/dev/null || miss+=("$m"); done
   [ ${#miss[@]} -eq 0 ] || { ob_die "faltan herramientas: ${miss[*]}"; return 1; }; }
@@ -127,9 +135,19 @@ download_binary(){ local ver=$1 meta tarball integ shasum free_mb
     ob_say 'streaming sin verificar (poco espacio)'
     curl -fsSL -m 600 "$tarball" | tar -xz -O package/bin/opencode > "$REAL_BIN.tmp" || { ob_die 'descarga fallida'; return 1; }
   else
-    curl -fsSL -m 600 "$tarball" -o "$TMP/oc.tar.gz" || { ob_die 'descarga fallida'; return 1; }
-    verify_sha "$TMP/oc.tar.gz" "$integ" "$shasum" || { rm -f "$TMP/oc.tar.gz"; return 1; }
-    tar -xz -O package/bin/opencode -f "$TMP/oc.tar.gz" > "$REAL_BIN.tmp" || { ob_die 'extraccion fallida'; return 1; }
+    if [ "$OB_UI" = 1 ]; then
+      ui_download "$tarball" "$TMP/oc.tar.gz" "opencode $ver" || { ob_die 'descarga fallida'; return 1; }
+    else
+      curl -fsSL -m 600 "$tarball" -o "$TMP/oc.tar.gz" || { ob_die 'descarga fallida'; return 1; }
+    fi
+    if [ "$OB_UI" = 1 ]; then ui_do "verificando sha512" verify_sha "$TMP/oc.tar.gz" "$integ" "$shasum" || { rm -f "$TMP/oc.tar.gz"; return 1; }
+    else verify_sha "$TMP/oc.tar.gz" "$integ" "$shasum" || { rm -f "$TMP/oc.tar.gz"; return 1; }; fi
+    if [ "$OB_UI" = 1 ]; then ui_spin_start "extrayendo opencode"; fi
+    if tar -xz -O package/bin/opencode -f "$TMP/oc.tar.gz" > "$REAL_BIN.tmp"; then
+      [ "$OB_UI" = 1 ] && ui_spin_done
+    else
+      [ "$OB_UI" = 1 ] && ui_spin_fail; ob_die 'extraccion fallida'; rm -f "$TMP/oc.tar.gz"; return 1
+    fi
     rm -f "$TMP/oc.tar.gz"
   fi
   [ -s "$REAL_BIN.tmp" ] || { ob_die 'binario vacio'; return 1; }
@@ -148,7 +166,7 @@ write_wrapper(){ mkdir -p "$PREFIX/bin" "$OC_HOME/bin"
 # opencode nativo para Termux. Generado por oci.
 REAL="$REAL_BIN"
 INST="$INST"
-if [ "\${1:-}" = upgrade ]; then shift; exec bash "\$INST" --force "\$@"; fi
+if [ "\${1:-}" = upgrade ]; then shift; exec bash "\$INST" --update "\$@"; fi
 [ -x "\$REAL" ] || { echo "opencode no instalado. Ejecuta: oci --repair" >&2; exit 1; }
 export TMPDIR="\${TMPDIR:-$TMP}"
 unset LD_PRELOAD
@@ -167,10 +185,11 @@ EOF
   chmod 755 "$WRAP"
   printf '#!/bin/sh\nexec "%s" "$@"\n' "$WRAP" > "$WRAP2"; chmod 755 "$WRAP2"
   cp -f "$WRAP" "$OC_HOME/bin/opencode"; chmod 755 "$OC_HOME/bin/opencode"; }
-sanity(){ local out rc
-  out=$(env -u LD_PRELOAD LD_LIBRARY_PATH="$GLIBC_LIB" TMPDIR="$TMP" timeout 90 "$REAL_BIN" --version 2>&1); rc=$?
+sanity(){ local out rc pre=()
+  [ -f "$SHIM" ] && pre=(LD_PRELOAD="$SHIM")
+  out=$(env -u LD_PRELOAD "${pre[@]}" LD_LIBRARY_PATH="$GLIBC_LIB" TMPDIR="$TMP" timeout 90 "$REAL_BIN" --version 2>&1); rc=$?
   printf '%s' "$out" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' && return 0
-  [ "$rc" = 159 ] && return 159
+  [ "$rc" = 159 ] && [ "${#pre[@]}" -eq 0 ] && return 159
   [ "$rc" = 0 ] && return 0
   return $rc; }
 ob_install(){ local ver=${1:-} cur
@@ -181,17 +200,27 @@ ob_install(){ local ver=${1:-} cur
   if [ "$cur" = "$ver" ] && [ "${FORCE:-0}" != 1 ] && [ -x "$REAL_BIN" ]; then ob_say "ya instalado $ver"; return 0; fi
   ob_say "Instalando opencode $ver ($ARCH_TAG)..."
   download_binary "$ver" || return 1
-  elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }
+  if [ "$OB_UI" = 1 ]; then ui_do "parcheando PT_INTERP" elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }
+  else elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }; fi
   [ "$(elf_interp "$REAL_BIN.tmp")" = "$GLIBC_LIB/$LOADER" ] || { ob_die 'el parche no se aplico'; return 1; }
-  [ -x "$REAL_BIN" ] && cp -f "$REAL_BIN" "$REAL_BIN.prev"
+  local had_prev=0; [ -x "$REAL_BIN" ] && { cp -f "$REAL_BIN" "$REAL_BIN.prev"; had_prev=1; }
   mv -f "$REAL_BIN.tmp" "$REAL_BIN"; chmod 755 "$REAL_BIN"
-  printf '%s\n' "$ver" > "$VER_FILE"
-  cp -f "$0" "$INST" 2>/dev/null; chmod 755 "$INST" 2>/dev/null
-  write_wrapper; sanity; local r=$?
-  if [ "$r" = 159 ]; then ob_say 'SIGSYS: instalando shim...'; ensure_shim && write_wrapper && sanity; r=$?; fi
+  [ -f "${BASH_SOURCE[0]:-$0}" ] && cp -f "${BASH_SOURCE[0]:-$0}" "$INST" 2>/dev/null && chmod 755 "$INST" 2>/dev/null
+  write_wrapper
+  if [ "$OB_UI" = 1 ]; then ui_spin_start "probando arranque"; fi
+  sanity; local r=$?
+  if [ "$OB_UI" = 1 ]; then case $r in 0) ui_spin_done;; 159) ui_spin_done 'pide shim'; ;; *) ui_spin_fail "codigo $r";; esac; fi
+  if [ "$r" = 159 ]; then ob_say 'SIGSYS: instalando shim...'
+    if [ "$OB_UI" = 1 ]; then ui_do "instalando shim (seccomp)" ensure_shim || { r=1; }; else ensure_shim || r=1; fi
+    if [ "$r" = 159 ]; then write_wrapper
+      if [ "$OB_UI" = 1 ]; then ui_spin_start "probando arranque con shim"; fi
+      sanity; r=$?
+      if [ "$OB_UI" = 1 ]; then case $r in 0) ui_spin_done;; *) ui_spin_fail "codigo $r";; esac; fi
+    fi; fi
   if [ "$r" != 0 ]; then ob_die "no arranca (codigo $r)."
-    if [ -f "$REAL_BIN.prev" ]; then mv -f "$REAL_BIN.prev" "$REAL_BIN"; ob_say 'restaurada la anterior.'; fi
+    if [ "$had_prev" = 1 ]; then mv -f "$REAL_BIN.prev" "$REAL_BIN"; ob_say 'restaurada la anterior.'; else rm -f "$REAL_BIN"; fi
     return 1; fi
+  printf '%s\n' "$ver" > "$VER_FILE"
   rm -f "$REAL_BIN.prev"; ob_say "opencode $ver listo: $WRAP"; }
 ob_update(){ local cur latest
   cur=$(installed_version); latest=$(resolve_version)
@@ -213,14 +242,14 @@ ob_repair(){ local loader ok=0 ver
   sanity; local r=$?
   if [ "$r" != 0 ]; then ob_say "sigue sin arrancar ($r): reinstalando"; FORCE=1 ob_install "$ver" || return 1; fi
   ob_say "reparado ($ok correcciones)"; }
-ob_uninstall(){ rm -f "$WRAP" "$WRAP2" "$OC_HOME/bin/opencode" "$SHIM" "$VER_FILE" "$REAL_BIN" "$REAL_BIN.prev"; ob_say 'opencode eliminado.'; }
+ob_uninstall(){ rm -f "$WRAP" "$WRAP2" "$OC_HOME/bin/opencode" "$SHIM" "$VER_FILE" "$REAL_BIN" "$REAL_BIN.prev" "$INST"; rm -rf "$OC_HOME/libexec"; ob_say 'opencode eliminado.'; }
 ob_doctor(){ local r=0 p
-  ob_say "oci $VERSION (ocb)"
-  [ -n "$ARCH_TAG" ] && ob_say '  ok      arquitectura' || { ob_say '  FALLA   arquitectura'; r=1; }
-  for p in curl tar dd od wc gzip; do command -v "$p" >/dev/null && ob_say "  ok      $p" || { ob_say "  FALTA   $p"; r=1; }; done
-  find_loader >/dev/null && ob_say '  ok      loader glibc' || { ob_say '  FALTA   loader glibc'; r=1; }
-  [ -x "$REAL_BIN" ] && ob_say '  ok      binario' || { ob_say '  FALTA   binario'; r=1; }
-  [ -f "$SHIM" ] && ob_say '  ok      shim' || ob_say '  aviso   shim ausente'
-  [ -f "$WRAP" ] && ob_say '  ok      lanzador' || { ob_say '  FALTA   lanzador'; r=1; }
-  [ -x "$REAL_BIN" ] && { sanity; local c=$?; [ "$c" = 0 ] && ob_say '  ok      arranca' || { ob_say "  FALLA   no arranca ($c)"; r=1; }; }
+  ob_raw "oci $VERSION (ocb)"
+  [ -n "$ARCH_TAG" ] && ob_raw '  ok      arquitectura' || { ob_raw '  FALLA   arquitectura'; r=1; }
+  for p in curl tar dd od wc gzip; do command -v "$p" >/dev/null && ob_raw "  ok      $p" || { ob_raw "  FALTA   $p"; r=1; }; done
+  find_loader >/dev/null && ob_raw '  ok      loader glibc' || { ob_raw '  FALTA   loader glibc'; r=1; }
+  [ -x "$REAL_BIN" ] && ob_raw '  ok      binario' || { ob_raw '  FALTA   binario'; r=1; }
+  [ -f "$SHIM" ] && ob_raw '  ok      shim' || ob_raw '  aviso   shim ausente'
+  [ -f "$WRAP" ] && ob_raw '  ok      lanzador' || { ob_raw '  FALTA   lanzador'; r=1; }
+  [ -x "$REAL_BIN" ] && { sanity; local c=$?; [ "$c" = 0 ] && ob_raw '  ok      arranca' || { ob_raw "  FALLA   no arranca ($c)"; r=1; }; }
   return $r; }

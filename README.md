@@ -19,7 +19,8 @@ desechable y reanuda la misma conversación, sin `continue` visible.
 
 ## Egress
 
-`AUTO` prueba WARP, luego TOR, luego PROXY. WARP usa `warp-plus`: WireGuard en espacio de
+`AUTO` (por defecto) prueba `WARP`, luego `TOR`, luego `PROXY`, y cae a `NONE` si nada
+funciona; `ASK` pregunta la ruta al abrir sesión. WARP usa `warp-plus`: WireGuard en espacio de
 usuario, sin TUN ni root. Rotar es borrar la identidad y rearrancar.
 
 ## Comandos
@@ -30,13 +31,31 @@ oci --install    instala opencode y WARP
 oci --update     actualiza con rollback
 oci --repair     repara parche, shim y lanzador
 oci --auto       instala si falta y abre sesión
+oci --new-ip     rota la IP y sale
+oci --run [args] ejecuta opencode aquí
 ```
 
 ## Instalación
 
+Un solo comando, sin clonar nada:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waldnerverges27-collab/oci-termux/main/install.sh | bash
+```
+
+O desde el repositorio descargado:
+
 ```bash
 bash install.sh
 ```
+
+El instalador hace todo solo: paquetes, glibc, opencode parcheado, WARP, lanzador, docs y
+autoprueba, con pasos numerados `[1/6]`, spinner, barra de descarga real y resumen final.
+Sin terminal (o con `OCI_NO_ANIM=1`) cae a texto plano legible en registros.
+
+Variables útiles: `OCI_REF` (rama, etiqueta o commit), `OCI_TARGET` (versión de opencode),
+`OCI_FORCE=1` (reinstala), `OCUI_COLOR=on|off`, `OCI_ASCII=1`, `OCI_NO_ANIM=1`.
+Detalle en `docs/INSTALL.md`.
 
 ## Licencia
 

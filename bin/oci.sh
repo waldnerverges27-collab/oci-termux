@@ -3,7 +3,12 @@
 # Motor: gitlab.com/jekooo/opencode-infinite (jeko). Receta ELF: github.com/0xScodyx.
 set -u
 umask 022
-VERSION="2.1.0"
+VERSION="2.2.0"
+if [ -z "${PREFIX:-}" ]; then
+  if [ -d /data/data/com.termux/files/usr ]; then PREFIX=/data/data/com.termux/files/usr
+  elif [ -d "$HOME/.termux/usr" ]; then PREFIX="$HOME/.termux/usr"
+  else PREFIX=""; fi
+fi
 TERMUX=0; case "${PREFIX:-}" in *com.termux*) TERMUX=1 ;; esac
 STATE_DIR="${OCI_STATE:-$HOME/.config/opencode-infinite}"
 CONF="$STATE_DIR/config.env"; LOG="$STATE_DIR/launcher.log"
@@ -11,19 +16,24 @@ DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
 LIMIT_FLAG="$STATE_DIR/limit.flag"; ASK_FLAG="$STATE_DIR/ask.flag"; ASK_LAST="$STATE_DIR/ask.last"
 ROT_LOG="$STATE_DIR/rotations.log"; OC_PIDS="$STATE_DIR/oc.pids"; PATTERNS="$STATE_DIR/patterns.conf"
 LAST_FOLDER="$STATE_DIR/last_folder"; AUTH_SNAP="$STATE_DIR/auth_snapshot/auth.json"
-WARP_BIN="$PREFIX/bin/warp-plus"
+WARP_BIN="${PREFIX:+$PREFIX/bin/}warp-plus"
 DRY="${OCI_DRY:-0}"; FORCE="${FORCE:-0}"; SKIP_SUM="${SKIP_SUM:-0}"; ESC=$'\e'
-SELF="$(readlink -f "$0")"; OCB_LIB="$(dirname "$SELF")/ocb.sh"
-[ -f "$OCB_LIB" ] || OCB_LIB="$HOME/.opencode/ocb.sh"
-[ -f "$OCB_LIB" ] && . "$OCB_LIB"
+SELF="$(readlink -f "$0" 2>/dev/null || true)"; OCI_SELF="$SELF"
+OCB_LIB=""
+for _cand in "${BASH_SOURCE[0]%/*}/ocb.sh" "${SELF:+${SELF%/*}/ocb.sh}" "${BASH_SOURCE[0]%/*}/../bin/ocb.sh" "$HOME/.opencode/ocb.sh"; do
+  [ -n "$_cand" ] && [ -f "$_cand" ] && { OCB_LIB="$_cand"; break; }
+done
+unset _cand
+[ -n "$OCB_LIB" ] && . "$OCB_LIB"
+ROUTE_OWNED=0
 PAT_ROTATE_DEF='usage limit|out of usage|insufficient credits|payment required|free_limit|free-limit|free usage|ip (is )?blocked|blocked ip|403.*region|region.*403'
-PAT_ASK_DEF='rate limit|rate_limit_exceeded|too many requests|status(Code)?\[=: \]*429|HTTP 429'
+PAT_ASK_DEF='rate limit|rate_limit_exceeded|too many requests|status(Code)?[=: ]*429|HTTP 429'
 PAT_NOOP_DEF='compaction|context length exceeded|context_length_exceeded|maximum context|model not found|invalid model|ProviderModelNotFound|content filter|content policy|content_policy'
-PAT_TLS_DEF='ssl handshake failed|ssl error code|net_error -\[0-9\]+|cert_authority_invalid|err_cert|tlsv1 alert|unable to get local issuer|certificate verify failed|self signed certificate|unexpected eof while reading'
+PAT_TLS_DEF='ssl handshake failed|ssl error code|net_error -[0-9]+|cert_authority_invalid|err_cert|tlsv1 alert|unable to get local issuer|certificate verify failed|self signed certificate|unexpected eof while reading'
 OC_PAT="level=ERROR.*($PAT_ROTATE_DEF)"
 SK=(); SG=(); ST=(); SD=(); SL=(); SH=(); SO=()
 add_set(){ SK+=("$1"); SG+=("$2"); ST+=("$3"); SD+=("$4"); SL+=("$5"); SH+=("$6"); SO+=("${7:-}"); }
-add_set OC_EGRESS_DEFAULT Conexion enum AUTO Egress 'AUTO = WARP, TOR, PROXY. Solo opencode usa la ruta.' AUTO,WARP,TOR,PROXY,NONE
+add_set OC_EGRESS_DEFAULT Conexion enum AUTO Egress 'AUTO = WARP, TOR, PROXY. ASK pregunta.' AUTO,ASK,WARP,TOR,PROXY,NONE
 add_set WARP_PORT Warp num 8086 'Puerto SOCKS de WARP' 'SOCKS local de warp-plus.' 1:65535
 add_set WARP_HTTP_PORT Warp num 8119 'Puerto HTTP de WARP' 'Puente HTTP para opencode.' 1:65535
 add_set TOR_SOCKS_PORT Tor num 9050 'Puerto SOCKS de Tor' 'SOCKS del Tor que arranca oci.' 1:65535
@@ -59,24 +69,28 @@ add_set OCUI_COLOR Apariencia enum auto 'Color' 'auto/on/off.' auto,on,off
 cfg_get(){ if grep -q "^$1=" "$CONF" 2>/dev/null; then sed -n "s/^$1=//p" "$CONF" | tail -n1; else printf '%s' "$2"; fi; }
 cfg_set(){ mkdir -p "$STATE_DIR"; touch "$CONF"; { grep -v "^$1=" "$CONF"; printf '%s=%s\n' "$1" "$2"; } > "$CONF.tmp" && mv "$CONF.tmp" "$CONF"; return 0; }
 load_cfg(){ local i k v
+  mkdir -p "$STATE_DIR" 2>/dev/null; chmod 700 "$STATE_DIR" 2>/dev/null || true
   for i in "${!SK[@]}"; do k=${SK[i]}; v=$(cfg_get "$k" "${SD[i]}")
     if [ "${ST[i]}" = num ] || [ "${ST[i]}" = bool ]; then [[ $v =~ ^[0-9]+$ ]] || v=${SD[i]}; fi
     printf -v "$k" '%s' "$v"; done
-  case $OC_EGRESS_DEFAULT in AUTO|WARP|TOR|PROXY|NONE) ;; *) OC_EGRESS_DEFAULT=AUTO ;; esac
-  EGRESS=$OC_EGRESS_DEFAULT; [ "$EGRESS" = AUTO ] && EGRESS=NONE
+  case $OC_EGRESS_DEFAULT in AUTO|ASK|WARP|TOR|PROXY|NONE) ;; *) OC_EGRESS_DEFAULT=AUTO ;; esac
+  EGRESS=$OC_EGRESS_DEFAULT
   SETUP_DONE=$(cfg_get SETUP_DONE 0); load_patterns
-  COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0; }
+  COLOR=1; [ -n "${NO_COLOR:-}" ] && COLOR=0; case $OCUI_COLOR in on) COLOR=1 ;; off) COLOR=0 ;; esac; [ -t 1 ] || COLOR=0
+  [ "${OB_UI:-0}" = 1 ] && declare -F ui_apply_colors >/dev/null && ui_apply_colors; }
 pat_get(){ grep -q "^$1=" "$PATTERNS" 2>/dev/null || { printf '%s' "$2"; return 0; }
-  local v; v=$(sed -n "s/^$1=//p" "$PATTERNS" | tail -n1 | tr -d '\r'); printf '%s' "${v:-a^}"; }
+  local v def=$2; v=$(sed -n "s/^$1=//p" "$PATTERNS" | tail -n1 | tr -d '\r'); v=${v:-$def}
+  printf '' | grep -Eq -- "$v" 2>/dev/null; [ $? = 2 ] && { log "patron '$1' invalido en patterns.conf; uso el de defecto"; v=$def; }
+  printf '%s' "$v"; }
 load_patterns(){ PAT_ROTATE=$(pat_get rotate "$PAT_ROTATE_DEF"); PAT_ASK=$(pat_get ask "$PAT_ASK_DEF")
   PAT_NOOP=$(pat_get noop "$PAT_NOOP_DEF"); PAT_TLS=$(pat_get tls "$PAT_TLS_DEF")
-  printf '' | grep -Eq "$PAT_ROTATE" 2>/dev/null; [ $? = 2 ] && PAT_ROTATE=$PAT_ROTATE_DEF
   OC_PAT="level=ERROR.*($PAT_ROTATE)"; }
-log(){ [ "${LOG_ENABLED:-1}" = 1 ] || return 0; mkdir -p "$STATE_DIR"
+log(){ [ "${LOG_ENABLED:-1}" = 1 ] || return 0; local max=${LOG_MAX_KB:-1024}; [ "$max" -ge 64 ] 2>/dev/null || max=1024
+  mkdir -p "$STATE_DIR"
   printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"
-  if [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt $(( LOG_MAX_KB * 1024 )) ]; then tail -c $(( LOG_MAX_KB * 512 )) "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; fi; }
-c(){ [ "$COLOR" = 1 ] && printf '%s' "$ESC[$1m"; return 0; }
-r(){ [ "$COLOR" = 1 ] && printf '%s' "$ESC[0m"; return 0; }
+  if [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt $(( max * 1024 )) ]; then tail -c $(( max * 512 )) "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; fi; }
+c(){ [ "${COLOR:-0}" = 1 ] && printf '%s' "$ESC[$1m"; return 0; }
+r(){ [ "${COLOR:-0}" = 1 ] && printf '%s' "$ESC[0m"; return 0; }
 say(){ local k=$1; shift; [ "${OPT_QUIET:-0}" = 1 ] && [ "$k" != err ] && return 0
   case $k in ok) c 32;; warn) c 33;; err) c 31;; *) c 36;; esac; printf '%s' "$*"; r; printf '\n'; }
 pause(){ [ "${OPT_QUIET:-0}" = 1 ] && return 0; printf '\nPulsa una tecla...'; IFS= read -rsn1 _ || true; }
@@ -84,23 +98,30 @@ confirm(){ local a; printf '\n%s [s/N] ' "$1"; IFS= read -r a || return 1; case 
 ask(){ printf '\n%s [%s]: ' "$1" "$2"; local a; IFS= read -r a || return 1; ANSWER=${a:-$2}; return 0; }
 reset_items(){ ML=(); MV=(); MH=(); }
 item(){ ML+=("$1"); MV+=("${2:-}"); MH+=("${3:-}"); }
-menu(){ local title=$1 foot=${2:-} n i k r; n=${#ML[@]}
+menu(){ local title=$1 foot=${2:-} n i k r num=""; n=${#ML[@]}
   while :; do printf '%s' "$ESC[H$ESC[J"; printf '\n  == %s ==\n\n' "$title"
     for ((i=0;i<n;i++)); do
       if [ "$i" = "$SEL" ]; then c 36; printf '  > %2d) %s' "$((i+1))" "${ML[i]}"; r; printf '  %s\n' "${MV[i]}"
       else printf '    %2d) %s  %s\n' "$((i+1))" "${ML[i]}" "${MV[i]}"; fi; done
     [ -n "${MH[SEL]:-}" ] && { printf '\n  i: '; c 90; printf '%s' "${MH[SEL]}"; r; printf '\n'; }
     printf '\n  flechas o numero+Enter, q = atras%s\n' "${foot:+ | $foot}"
-    IFS= read -rsn1 k || continue
+    IFS= read -rsn1 k || { MRES=-1; return 0; }
     if [ "$k" = "$ESC" ]; then IFS= read -rsn2 -t 0.05 r; case $r in '[A') k=up ;; '[B') k=down ;; *) k=q ;; esac; fi
     case $k in up|k) SEL=$(( (SEL - 1 + n) % n ));; down|j) SEL=$(( (SEL + 1) % n ));;
-      q|Q) MRES=-1; return 0;; ''|$'\n') MRES=$SEL; return 0;;
-      [1-9]) i=$(( k - 1 )); [ "$i" -lt "$n" ] && { MRES=$i; return 0; };; esac; done; }
-pkg_install(){ [ "$TERMUX" = 1 ] || return 1; command -v pkg >/dev/null || return 1; pkg install -y "$@" >>"$STATE_DIR/install.log" 2>&1; }
+      q|Q) MRES=-1; return 0;; ''|$'\n'|$'\r') MRES=$SEL; return 0;;
+      [0-9]) num=$k
+        IFS= read -rsn1 -t 0.03 k || k=""
+        while [[ $k == [0-9] ]]; do num+=$k; IFS= read -rsn1 -t 0.03 k || k=""; done
+        if [ -z "$k" ] || [ "$k" = $'\n' ] || [ "$k" = $'\r' ]; then
+          num=$((10#$num)); i=$(( num - 1 ))
+          [ "$num" -ge 1 ] && [ "$i" -lt "$n" ] && { MRES=$i; return 0; }
+        fi;; esac; done; }
+pkg_install(){ [ "$TERMUX" = 1 ] || return 1; command -v pkg >/dev/null || return 1
+  mkdir -p "$STATE_DIR" || return 1
+  pkg install -y "$@" >>"$STATE_DIR/install.log" 2>&1; }
 need_cmd(){ command -v "$1" >/dev/null 2>&1; }
 ensure_deps(){ local want=() m
-  for m in curl jq tor privoxy tar unzip; do need_cmd "$m" || want+=("$m"); done
-  need_cmd flock || want+=(util-linux)
+  for m in curl tor privoxy tar unzip gzip; do need_cmd "$m" || want+=("$m"); done
   [ ${#want[@]} -gt 0 ] || return 0
   say warn "Faltan paquetes: ${want[*]}"; need_cmd privoxy || pkg_install tur-repo
   pkg_install "${want[@]}" || say err "algun paquete fallo"; return 0; }
@@ -115,42 +136,52 @@ export_proxy(){ export NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,12
   if [ -n "${PROXY_URL:-}" ]; then export HTTP_PROXY="$PROXY_URL" HTTPS_PROXY="$PROXY_URL" ALL_PROXY="$PROXY_URL" http_proxy="$PROXY_URL" https_proxy="$PROXY_URL" all_proxy="$PROXY_URL"
   else unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; fi; }
 warp_installed(){ need_cmd warp-plus; }
-install_warp(){ local url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_android-arm64.zip" b
+install_warp(){ [ -n "$PREFIX" ] || { say err 'PREFIX no definido (no es Termux)'; return 1; }
+  local url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_android-arm64.zip" b
   case "$(uname -m)" in aarch64|arm64) ;; x86_64|amd64) url="https://github.com/bepass-org/warp-plus/releases/latest/download/warp-plus_linux-amd64.zip";; *) return 1;; esac
+  [ -n "${WARP_URL:-}" ] && url="$WARP_URL"
   need_cmd unzip || pkg_install unzip; mkdir -p "$STATE_DIR/warp.x"
-  curl -fsSL -m 300 "$url" -o "$STATE_DIR/warp.zip" || { log 'descarga warp fallida'; return 1; }
+  if [ "${OB_UI:-0}" = 1 ]; then ui_download "$url" "$STATE_DIR/warp.zip" "warp-plus" || { log 'descarga warp fallida'; return 1; }
+  else curl -fsSL -m 300 "$url" -o "$STATE_DIR/warp.zip" || { log 'descarga warp fallida'; return 1; }; fi
   unzip -o -q "$STATE_DIR/warp.zip" -d "$STATE_DIR/warp.x" || return 1
   b=$(find "$STATE_DIR/warp.x" -maxdepth 1 -type f -name 'warp-plus*' | head -n1)
   [ -n "$b" ] || return 1
   mv -f "$b" "$WARP_BIN"; chmod 755 "$WARP_BIN"; rm -rf "$STATE_DIR/warp.x" "$STATE_DIR/warp.zip"; log 'warp-plus instalado'; }
 warp_running(){ port_open "$WARP_PORT"; }
-warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null); [ -n "$p" ] && kill "$p" 2>/dev/null; rm -f "$STATE_DIR/warp.pid"; port_wait "$WARP_PORT" down 5 || true; }
+warp_stop(){ local p; p=$(cat "$STATE_DIR/warp.pid" 2>/dev/null)
+  [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qaF warp-plus && kill "$p" 2>/dev/null
+  rm -f "$STATE_DIR/warp.pid"
+  p=$(cat "$STATE_DIR/privoxy-warp.pid" 2>/dev/null)
+  [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qaF "privoxy-warp.conf" && kill "$p" 2>/dev/null
+  rm -f "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_PORT" down 5 || true; }
 warp_bridge(){ printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$WARP_HTTP_PORT" "$WARP_PORT" > "$STATE_DIR/privoxy-warp.conf"
   port_open "$WARP_HTTP_PORT" && return 0; need_cmd privoxy || return 1
   privoxy --no-daemon "$STATE_DIR/privoxy-warp.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy-warp.pid"; port_wait "$WARP_HTTP_PORT" up 10; }
 warp_start(){ warp_installed || { log 'warp-plus ausente'; return 1; }
+  ROUTE_OWNED=1
   [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; return 0; }
   mkdir -p "$STATE_DIR"
   if ! warp_running; then : > "$STATE_DIR/warp.log"; warp-plus -b "127.0.0.1:$WARP_PORT" -4 >>"$STATE_DIR/warp.log" 2>&1 & echo $! > "$STATE_DIR/warp.pid"; port_wait "$WARP_PORT" up 25 || { log 'warp no abrio puerto'; return 1; }; fi
   warp_bridge || return 1; PROXY_URL="http://127.0.0.1:$WARP_HTTP_PORT"; sleep 2
   local t; t=$(trace_get); printf '%s' "$t" | grep -Eq '^warp=(on|plus)' || { log 'warp no activo'; return 1; }; gateway_ok; }
-warp_rotate(){ warp_stop; rm -rf "$HOME/.cache/warp-plus"; sleep 1; warp_start; }
+warp_rotate(){ warp_stop; rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/warp-plus" "$HOME/.cache/warp-plus"; sleep 1; warp_start; }
 tor_running(){ port_open "$TOR_SOCKS_PORT"; }
 tor_start(){ need_cmd tor || return 1; need_cmd privoxy || return 1
+  ROUTE_OWNED=1
   [ "$DRY" = 1 ] && { PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; return 0; }
   if ! tor_running; then mkdir -p "$STATE_DIR/tor"; : > "$STATE_DIR/tor.log"
     tor --SocksPort "127.0.0.1:$TOR_SOCKS_PORT" --DataDirectory "$STATE_DIR/tor" --Log "notice file $STATE_DIR/tor.log" >/dev/null 2>&1 & echo $! > "$STATE_DIR/tor.pid"
     local i; for i in $(seq 1 "$TOR_BOOTSTRAP_WAIT"); do grep -q 'Bootstrapped 100%' "$STATE_DIR/tor.log" 2>/dev/null && break; sleep 1; done; fi
   printf 'listen-address 127.0.0.1:%s\nforward-socks5t / 127.0.0.1:%s .\n' "$TOR_HTTP_PORT" "$TOR_SOCKS_PORT" > "$STATE_DIR/privoxy.conf"
   if ! port_open "$TOR_HTTP_PORT"; then privoxy --no-daemon "$STATE_DIR/privoxy.conf" >/dev/null 2>&1 & echo $! > "$STATE_DIR/privoxy.pid"; port_wait "$TOR_HTTP_PORT" up 10; fi
-  PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"
+  PROXY_URL="http://127.0.0.1:$TOR_HTTP_PORT"; ROUTE_OWNED=1
   curl -s -m 30 -x "$PROXY_URL" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || return 1; }
 tor_stop(){ local tp pp; tp=$(cat "$STATE_DIR/tor.pid" 2>/dev/null)
   [ -n "$tp" ] && tr '\0' ' ' < "/proc/$tp/cmdline" 2>/dev/null | grep -q "DataDirectory $STATE_DIR/tor" && kill "$tp" 2>/dev/null; rm -f "$STATE_DIR/tor.pid"
   pp=$(cat "$STATE_DIR/privoxy.pid" 2>/dev/null)
   [ -n "$pp" ] && tr '\0' ' ' < "/proc/$pp/cmdline" 2>/dev/null | grep -qF "$STATE_DIR/privoxy.conf" && kill "$pp" 2>/dev/null; rm -f "$STATE_DIR/privoxy.pid"; port_wait "$TOR_SOCKS_PORT" down 5 || true; }
 proxy_pick(){ local raw list p tries=0 deadline=$((SECONDS + 60)) remaining
-  if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL"); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" | head -c 1048576); fi
+  if [ -f "$PROXY_LIST_URL" ]; then raw=$(head -c 1048576 "$PROXY_LIST_URL" 2>/dev/null); else raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" 2>/dev/null | head -c 1048576); fi
   list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
   [ -n "$list" ] || return 1
   while IFS= read -r p; do tries=$(( tries + 1 )); [ "$tries" -gt "$PROXY_TRY_MAX" ] && break
@@ -159,13 +190,26 @@ proxy_pick(){ local raw list p tries=0 deadline=$((SECONDS + 60)) remaining
     [ "$DRY" = 1 ] && { PROXY_URL="http://$p"; return 0; }
     curl -s -m "$remaining" -x "http://$p" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || continue
     PROXY_URL="http://$p"; return 0; done <<< "$list"; return 1; }
-method_installed(){ case $1 in WARP) warp_installed;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; *) return 1;; esac; }
-egress_up(){ PROXY_URL=""; case $EGRESS in WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; *) return 0;; esac; }
+method_installed(){ case $1 in WARP) warp_installed;; TOR) need_cmd tor && need_cmd privoxy;; PROXY) need_cmd curl;; NONE) return 0;; *) return 1;; esac; }
+egress_up(){ PROXY_URL=""
+  case $EGRESS in AUTO|ASK) egress_up_auto;; WARP) warp_start;; TOR) tor_start;; PROXY) proxy_pick;; NONE) return 0;; *) return 1;; esac; }
+egress_up_auto(){ local m; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m
+    [ "$m" = NONE ] && { log 'egress: directo'; return 0; }; egress_up && { log "egress: $m"; return 0; }; egress_down; done; return 1; }
 egress_rotate(){ PROXY_URL=""; case $EGRESS in WARP) warp_rotate;; TOR) tor_stop; tor_start;; PROXY) proxy_pick;; *) return 1;; esac; }
-ip_key(){ local ip=${1,,} a b n i out=""; [[ $ip == *:* ]] || { printf '%s' "$ip"; return 0; }; ip=${ip%%%*}
-  if [[ $ip == *::* ]]; then IFS=: read -ra a <<< "${ip%%::*}"; IFS=: read -ra b <<< "${ip#*::}"; for ((n=8-${#a[@]}-${#b[@]};n>0;n--)); do a+=(0); done; a+=("${b[@]}")
+egress_auto(){ local m
+  for m in "$@"; do method_installed "$m" || continue; EGRESS=$m
+    [ "$m" = NONE ] && { PROXY_URL=""; return 0; }
+    say info "Probando ruta $m..."; egress_new && return 0; egress_down; done; return 1; }
+egress_down(){ case $EGRESS in WARP|AUTO) warp_stop 2>/dev/null || true;; TOR) tor_stop 2>/dev/null || true;; esac; PROXY_URL=""; }
+ip_key(){ local ip=${1,,} left right a b n i out=""
+  [[ $ip == *:* ]] || { printf '%s' "$ip"; return 0; }; ip=${ip%%\%*}
+  if [[ $ip == *::* ]]; then left=${ip%%::*}; right=${ip#*::}
+    if [ -n "$left" ]; then IFS=: read -ra a <<< "$left"; else a=(); fi
+    if [ -n "$right" ]; then IFS=: read -ra b <<< "$right"; else b=(); fi
+    n=$(( 8 - ${#a[@]} - ${#b[@]} )); for ((;n>0;n--)); do a+=("0"); done; a+=("${b[@]}")
   else IFS=: read -ra a <<< "$ip"; fi
-  for i in 0 1 2 3; do out+=$(printf '%04x' "0x${a[i]:-0}" 2>/dev/null); done; printf '%s' "$out"; }
+  for ((i=${#a[@]};i<8;i++)); do a+=("0"); done
+  for i in 0 1 2 3 4 5 6 7; do out+=$(printf '%04x' $(( 16#${a[i]:-0} )) 2>/dev/null); done; printf '%s' "$out"; }
 same_ip(){ [ -n "$1" ] && [ -n "$2" ] && [ "$(ip_key "$1")" = "$(ip_key "$2")" ]; }
 target_match(){ [ -z "$TARGET_COUNTRY" ] || [ "${2^^}" = "${TARGET_COUNTRY^^}" ] || return 1; [ -z "$TARGET_PREFIX" ] || [[ "$1" == "$TARGET_PREFIX"* ]] || return 1; }
 oc_run(){ local folder=$1; shift; export_proxy
@@ -180,6 +224,7 @@ probe_ip(){ [ "$PROBE" = 1 ] || return 0; [ "$DRY" = 1 ] && return 0
   [ "$rc" = 0 ] && return 0; return 2; }
 hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="" seen="" same=0 end
   [ "$EGRESS" = NONE ] && { say warn 'NONE: nada que rotar.'; return 1; }
+  case $EGRESS in AUTO|ASK) EGRESS=PROXY;; esac
   if [ -n "$TARGET_COUNTRY$TARGET_PREFIX" ]; then goal=1; tries=$TARGET_TRIES; interval=$TARGET_INTERVAL; else tries=$ROTATE_TRIES_MAX; interval=$ROTATE_COOLDOWN; fi
   start=$(date +%s); [ -n "${PROXY_URL:-}" ] && prev=$(current_ip); seen=$prev
   for ((i=1;i<=tries;i++)); do
@@ -191,8 +236,8 @@ hunt_new(){ local tries interval goal=0 i t ip gl burned=0 broken=0 start prev="
     [ -n "$ip" ] || { say warn '  sin respuesta'; sleep "$interval"; continue; }
     gateway_ok || { say warn '  falla TLS'; sleep "$interval"; continue; }
     say ok "  IP $ip (pais $gl)"
-    if same_ip "$ip" "$seen"; then same=$(( same + 1 )); say warn "  misma IP ($same/$ROTATE_TRIES_MAX)"
-      [ "$same" -ge "$ROTATE_TRIES_MAX" ] && return 1; sleep "$ROTATE_COOLDOWN"; continue; fi
+    if same_ip "$ip" "$seen"; then same=$(( same + 1 )); say warn "  misma IP ($same/$tries)"
+      [ "$same" -ge "$tries" ] && return 1; sleep "$ROTATE_COOLDOWN"; continue; fi
     same=0; seen=$ip; target_match "$ip" "$gl" || { sleep "$interval"; continue; }
     probe_ip; case $? in
       0) return 0 ;;
@@ -211,13 +256,13 @@ line_class(){ printf '%s' "$1" | grep -Eiq "$PAT_TLS" && { echo rotate; return 0
   printf '%s' "$1" | grep -Eiq "$PAT_NOOP" && { echo noop; return 0; }
   printf '%s' "$1" | grep -Eiq "$PAT_ROTATE" && { echo rotate; return 0; }
   printf '%s' "$1" | grep -Eiq "$PAT_ASK" && { echo ask; return 0; }; return 0; }
-limit_hit(){ local l c act ask=1 now ts; now=$(date +%s)
+limit_hit(){ local l c ask=1 now ts; now=$(date +%s)
   while IFS= read -r l; do
     ts=$(printf '%s' "$l" | sed -nE 's/.*timestamp=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}).*/\1/p')
     [ -n "$ts" ] && [ -n "${LIMIT_T0:-}" ] && [[ $ts < $LIMIT_T0 ]] && continue
     c=$(line_class "$l"); [ -n "$c" ] || continue
     case $c in rotate) log "watch: rotate: ${l:0:150}"; return 0 ;;
-      ask) if [ $(( now - $(cat "$ASK_LAST" 2>/dev/null || echo 0) )) -ge 600 ]; then log 'watch: ask'; ask=0; else act=ignore; fi ;; esac
+      ask) if [ $(( now - $(cat "$ASK_LAST" 2>/dev/null || echo 0) )) -ge 600 ]; then log 'watch: ask'; ask=0; fi ;; esac
   done < <(printf '%s\n' "$1" | grep -Ei 'level=ERROR')
   [ "$ask" = 0 ] && return 2; return 1; }
 rot_gate(){ local now t keep=(); now=$(date +%s)
@@ -232,48 +277,65 @@ watch_log(){ local start=$1 cur="" pos=0 f size hit; local -A bases=()
     size=$(stat -c%s "$f"); [ "$size" -gt "$pos" ] || continue
     limit_hit "$(tail -c +$(( pos + 1 )) "$f")"; hit=$?
     if [ "$hit" = 2 ]; then date +%s > "$ASK_LAST"; : > "$ASK_FLAG"; stop_opencode; exit 0
-    elif [ "$hit" = 0 ]; then rot_gate || { : > "$STATE_DIR/watch.stopped"; exit 0; }; : > "$LIMIT_FLAG"; stop_opencode; exit 0; fi
+    elif [ "$hit" = 0 ]; then rot_gate || { : > "$STATE_DIR/watch.stopped"; stop_opencode; exit 0; }; : > "$LIMIT_FLAG"; stop_opencode; exit 0; fi
     pos=$size; done; }
+kill_tree(){ local p=$1 sig=${2:-TERM} kid k
+  while read -r k; do [ -n "$k" ] && [ "$k" != "$p" ] && kill_tree "$k" "$sig"; done < <(cat /proc/$p/task/$p/children 2>/dev/null | tr ' ' '\n')
+  kill -s "$sig" "$p" 2>/dev/null; }
 stop_opencode(){ local p; [ -s "$OC_PIDS" ] || return 0
-  while read -r p; do [[ $p =~ ^[0-9]+$ ]] || continue; tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qaF opencode && kill "$p" 2>/dev/null; done < "$OC_PIDS"; : > "$OC_PIDS"; }
+  while read -r p; do [[ $p =~ ^[0-9]+$ ]] || continue
+    kill_tree "$p" TERM; sleep 1; kill_tree "$p" KILL; done < "$OC_PIDS"; : > "$OC_PIDS"; }
 resume_run(){ local folder=$1 msg=$RESUME_MSG a=()
   [ "$RESUME_MODE" = custom ] && [ -n "$RESUME_TEXT" ] && msg=$RESUME_TEXT
   [ "$RESUME_AUTO" = 1 ] && a=(--auto); export_proxy
-  ( cd "$folder" && timeout -k 5 "$RESUME_TIMEOUT" "$WRAP" run "${a[@]}" -c "$msg" ) >"$STATE_DIR/resume.out" 2>"$STATE_DIR/resume.err"; local rc=$?
+  timeout -k 5 "$RESUME_TIMEOUT" bash -c 'cd "$1" && shift && exec "$@"' _ "$folder" "$WRAP" run "${a[@]}" -c "$msg" >"$STATE_DIR/resume.out" 2>"$STATE_DIR/resume.err"; local rc=$?
+  [ "$rc" = 124 ] && return 124
   grep -Eiq "$OC_PAT|usage limit|out of usage|insufficient credits|payment required" "$STATE_DIR/resume.out" "$STATE_DIR/resume.err" 2>/dev/null && return 2
   return $rc; }
-run_session(){ local folder=$1; shift; local cont="" start rc wpid
+run_session(){ local folder=$1; shift; local cont="" start rc wpid retries=0
   [ -d "$folder" ] || { say err "no existe: $folder"; return 1; }
   printf '%s' "$folder" > "$LAST_FOLDER"
   [ "$ROUTE_READY" != 1 ] && ! egress_up && { say err "$EGRESS no levanto."; return 1; }
-  while :; do rm -f "$LIMIT_FLAG" "$STATE_DIR/watch.stopped"; token_guard; export_proxy; start=$(date +%s); wpid=""
+  while :; do rm -f "$LIMIT_FLAG" "$ASK_FLAG" "$STATE_DIR/watch.stopped"; token_guard; export_proxy; start=$(date +%s); wpid=""
     [ "$WATCH" = 1 ] && { watch_log "$start" & wpid=$!; }
     ( cd "$folder" && echo $BASHPID > "$OC_PIDS" && exec "$WRAP" ${cont:+-c} "$@" ); rc=$?
-    : > "$OC_PIDS"; [ -n "$wpid" ] && kill "$wpid" 2>/dev/null; log "salida rc=$rc"
+    : > "$OC_PIDS"; [ -n "$wpid" ] && { kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null; }; log "salida rc=$rc"
+    if [ -f "$STATE_DIR/watch.stopped" ]; then rm -f "$STATE_DIR/watch.stopped"; say warn 'tope de rotaciones.'; return 0; fi
     if [ -f "$ASK_FLAG" ]; then rm -f "$ASK_FLAG"
-      if [ "${OPT_AUTO:-0}" = 1 ] || ask_rotate; then rot_gate && : > "$LIMIT_FLAG" || { say warn 'tope de rotaciones.'; cont=1; continue; }
+      if [ "${OPT_AUTO:-0}" = 1 ] || ask_rotate; then
+        rot_gate || { say warn 'tope de rotaciones.'; return 0; }
+        : > "$LIMIT_FLAG"
       else cont=1; continue; fi; fi
-    if [ ! -f "$LIMIT_FLAG" ]; then case $rc in 0|130|143) return 0 ;; esac
-      [ "$EGRESS" = NONE ] && return 0
-      say warn "salida $rc; reintento"; sleep 2; resume_run "$folder" >/dev/null 2>&1; cont=1; continue; fi
-    rm -f "$LIMIT_FLAG"; stop_opencode
-    [ "$AUTO_ROTATE" != 1 ] && { say warn 'limite: usa Nueva IP.'; return 0; }
-    say warn 'limite: rotando y reanudando...'
-    egress_new || { say err 'sin ruta nueva.'; return 1; }
-    say ok "ruta nueva: $(current_ip)"
-    resume_run "$folder"; rc=$?
-    [ "$rc" = 2 ] || [ "$rc" = 124 ] && { say warn 'IP nueva tambien limitada.'; continue; }
-    cont="--continue"; done; }
+    if [ -f "$LIMIT_FLAG" ]; then
+      rm -f "$LIMIT_FLAG"; stop_opencode
+      [ "$AUTO_ROTATE" != 1 ] && { say warn 'limite: usa Nueva IP.'; return 0; }
+      say warn 'limite: rotando y reanudando...'
+      egress_new || { say err 'sin ruta nueva.'; return 1; }
+      say ok "ruta nueva: $(current_ip)"
+      resume_run "$folder"; rc=$?
+      [ "$rc" = 2 ] || [ "$rc" = 124 ] && { say warn 'IP nueva tambien limitada.'; cont=1; continue; }
+      cont=1; continue; fi
+    case $rc in 0|130|143) return 0 ;; esac
+    [ "$EGRESS" = NONE ] && { say warn "salida $rc."; return 0; }
+    retries=$(( retries + 1 ))
+    [ "$retries" -le 2 ] || { say err "fallo repetido (rc=$rc); me rindo."; return 1; }
+    say warn "salida $rc; reintento $retries/2"; sleep 2
+    resume_run "$folder" >/dev/null 2>&1; rc=$?
+    [ "$rc" = 2 ] && { : > "$LIMIT_FLAG"; cont=1; continue; }
+    [ "$rc" = 124 ] && { cont=1; continue; }
+    cont=1; done; }
 ask_rotate(){ local ans=""; printf '\nLimite de tasa. Rotar? [s/N] '; IFS= read -t 60 -r ans || true
   [[ ${ans,,} == s || ${ans,,} == si || ${ans,,} == sí || ${ans,,} == y || ${ans,,} == yes ]]; }
 egress_new(){ hunt_new; }
+rotar(){ case $EGRESS in AUTO|ASK) egress_auto WARP TOR PROXY;; *) egress_new;; esac; }
 setup_all(){ ensure_deps; FORCE="$FORCE" ob_install "${TARGET_VER:-}" || return 1
-  warp_installed || { say warn 'instalando WARP...'; install_warp || say warn 'WARP no instalado; seguira con Tor y proxies.'; }
-  cp -f "$SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null
-  cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null
+  warp_installed || { say info 'WARP no instalado: instalando...'; install_warp && { log 'warp-plus instalado'; say ok 'WARP instalado'; } || say warn 'WARP no instalado; seguira con Tor y proxies.'; }
+  [ -n "$OCI_SELF" ] && [ -f "$OCI_SELF" ] && { cp -f "$OCI_SELF" "$STATE_DIR/oci.sh" 2>/dev/null; chmod 755 "$STATE_DIR/oci.sh" 2>/dev/null; }
+  [ -n "$OCB_LIB" ] && [ -f "$OCB_LIB" ] && { mkdir -p "$HOME/.opencode"; cp -f "$OCB_LIB" "$HOME/.opencode/ocb.sh" 2>/dev/null; }
   cfg_set SETUP_DONE 1; SETUP_DONE=1; write_cmd; log 'instalacion completa'; }
-write_cmd(){ mkdir -p "$PREFIX/bin"; printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$STATE_DIR/oci.sh" > "$PREFIX/bin/oci"; chmod 755 "$PREFIX/bin/oci"; }
-uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; ob_uninstall; rm -f "$PREFIX/bin/oci"; cfg_set SETUP_DONE 0; say ok desinstalado; }
+write_cmd(){ [ -n "$PREFIX" ] || return 1; mkdir -p "$PREFIX/bin" || return 1
+  printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$STATE_DIR/oci.sh" > "$PREFIX/bin/oci"; chmod 755 "$PREFIX/bin/oci"; }
+uninstall_all(){ confirm 'Quitar oci y opencode?' || return 0; ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; }
 status_menu(){ local st
   while :; do reset_items
     st=$([ -x "$REAL_BIN" ] && echo "instalado $(installed_version)" || echo 'no instalado')
@@ -283,12 +345,12 @@ status_menu(){ local st
     item 'Lanzador' "$([ -f "$WRAP" ] && echo ok || echo ausente)" "$WRAP"; item 'Volver' '' ''
     SEL=0; menu Estado; [ "$MRES" -lt 0 ] && return 0
     case $MRES in 2) warp_installed && say ok 'ya esta' || { install_warp && say ok instalado || say err fallo; }; pause;; 5) return 0;; *) pause;; esac; done; }
-settings_menu(){ local i
-  while :; do reset_items
-    for i in "${!SK[@]}"; do [ "${SG[i]}" = Logs ] && continue; item "${SL[i]}" "${!SK[i]}" "${SH[i]}"; done
+settings_menu(){ local i idx=()
+  while :; do reset_items; idx=()
+    for i in "${!SK[@]}"; do [ "${SG[i]}" = Logs ] && continue; item "${SL[i]}" "${!SK[i]}" "${SH[i]}"; idx+=("$i"); done
     item 'Volver' '' ''; SEL=0; menu Ajustes
-    [ "$MRES" -lt 0 ] && return 0; [ "$MRES" -ge "${#SK[@]}" ] && return 0
-    i=$MRES; [ "${SG[i]}" = Logs ] && continue
+    [ "$MRES" -lt 0 ] && return 0; [ "$MRES" -ge "${#idx[@]}" ] && return 0
+    i=${idx[MRES]}
     case ${ST[i]} in bool) cfg_set "${SK[i]}" $(( 1 - ${!SK[i]} ));;
       enum) local -a o; IFS=, read -ra o <<< "${SO[i]}"; local nx=0 j
         for ((j=0;j<${#o[@]};j++)); do [ "${o[j]}" = "${!SK[i]}" ] && nx=$(( (j+1) % ${#o[@]} )); done; cfg_set "${SK[i]}" "${o[nx]}";;
@@ -304,13 +366,16 @@ main_menu(){ local folder=$1
   while :; do reset_items
     item 'Nueva IP y abrir' '' 'Rota y abre.'; item 'Abrir opencode' '' 'Ruta actual.'; item 'Cambiar IP' '' 'Solo rota.'; item 'Volver' '' ''
     SEL=0; menu "Sesion - $folder" "egress: $EGRESS"
-    case $MRES in 0) ROUTE_READY=0; egress_new && { ROUTE_READY=1; run_session "$folder"; } || { say err 'sin ruta.'; pause; };;
-      1) ROUTE_READY=0; run_session "$folder";; 2) egress_new && say ok "ruta: $(current_ip)" || say err 'sin ruta.'; pause;; *) return 0;; esac; done; }
+    case $MRES in 0) ROUTE_READY=0; rotar && { ROUTE_READY=1; run_session "$folder"; } || { say err 'sin ruta.'; pause; };;
+      1) ROUTE_READY=0; run_session "$folder";; 2) rotar && say ok "ruta: $(current_ip)" || say err 'sin ruta.'; pause;; *) return 0;; esac; done; }
 launch(){ ask 'Carpeta' "$PWD" || return 0
   [ -d "$ANSWER" ] || { say err "no es carpeta: $ANSWER"; pause; return 0; }
   [ -x "$REAL_BIN" ] || { setup_all || { pause; return 0; }; }
-  if [ "$OC_EGRESS_DEFAULT" = ASK ]; then reset_items; item WARP '' WARP; item TOR '' Tor; item PROXY '' Proxies; item NONE '' Directo
-    SEL=0; menu 'Ruta'; case $MRES in 0) EGRESS=WARP;; 1) EGRESS=TOR;; 2) EGRESS=PROXY;; 3) EGRESS=NONE;; *) return 0;; esac; fi
+  case $EGRESS in
+    ASK) reset_items; item WARP '' WARP; item TOR '' Tor; item PROXY '' Proxies; item NONE '' Directo
+      SEL=0; menu 'Ruta'; case $MRES in 0) EGRESS=WARP;; 1) EGRESS=TOR;; 2) EGRESS=PROXY;; 3) EGRESS=NONE;; *) return 0;; esac;;
+    AUTO) egress_auto WARP TOR PROXY NONE || { say err 'sin ruta.'; pause; return 0; }; ROUTE_READY=1;;
+  esac
   main_menu "$ANSWER"; }
 home(){ local st
   while :; do reset_items; st=$([ -x "$REAL_BIN" ] && installed_version || echo pendiente)
@@ -329,7 +394,7 @@ home(){ local st
     load_cfg; done; }
 doctor(){ local r=0 m; ob_doctor; r=$?
   warp_installed && printf '  ok      warp-plus\n' || printf '  aviso   warp-plus ausente (oci --install-warp)\n'
-  for m in tor privoxy jq; do need_cmd "$m" || printf '  aviso   %s ausente\n' "$m"; done; return $r; }
+  for m in tor privoxy gzip; do need_cmd "$m" || printf '  aviso   %s ausente\n' "$m"; done; return $r; }
 print_help(){ cat <<EOF
 oci $VERSION - OpenCode Infinite para Termux (nativo)
 
@@ -346,27 +411,35 @@ oci $VERSION - OpenCode Infinite para Termux (nativo)
   oci --fix-seccomp  instala el shim
   oci --target VER   version concreta
   oci --force        reinstala
+  oci --skip-checksum omite la verificacion sha512
+  oci --dry-run      simula sin ejecutar
+  oci --quiet        salida minima
+  oci --status       estado de componentes
   oci --uninstall    quita todo
   oci -V             version
 EOF
 }
-cleanup(){ [ -t 1 ] && printf '%s[?25h[0m' "$ESC"; tor_stop 2>/dev/null || true; warp_stop 2>/dev/null || true; }
+cleanup(){ [ -t 1 ] && printf '%s[?25h%s[0m' "$ESC" "$ESC"; [ "${ROUTE_OWNED:-0}" = 1 ] || return 0
+  tor_stop 2>/dev/null || true; warp_stop 2>/dev/null || true; }
 trap cleanup EXIT
 if [ -z "${OCI_NO_MAIN:-}" ]; then
-  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""
+  OPT_QUIET=0; OPT_AUTO=0; PRESET=""; NEWIP=0; RUN=0; RA=(); TARGET_VER=""; ACTION=""
   while [ $# -gt 0 ]; do case $1 in
     -h|--help) print_help; exit 0;; -V|--version) echo "$VERSION"; exit 0;;
     --auto) OPT_AUTO=1;; --quiet) OPT_QUIET=1;; --dry-run) DRY=1;; --force) FORCE=1;; --skip-checksum) SKIP_SUM=1;;
     --new-ip) NEWIP=1;; --target) TARGET_VER=${2:-}; shift;;
-    --install) load_cfg; setup_all && { say ok listo; exit 0; }; exit 1;;
-    --update) load_cfg; ob_update && { cfg_set SETUP_DONE 1; write_cmd; exit 0; }; exit 1;;
-    --repair) load_cfg; ob_repair; exit $?;; --doctor) load_cfg; doctor; exit $?;;
-    --install-warp) load_cfg; install_warp && { say ok instalado; exit 0; }; exit 1;;
-    --fix-seccomp) load_cfg; ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
-    --uninstall) load_cfg; ob_uninstall; exit 0;; --status) load_cfg; status_menu; exit 0;;
+    --install|--update|--repair|--doctor|--install-warp|--fix-seccomp|--uninstall|--status) ACTION=$1;;
     --run) RUN=1; shift; RA+=("$@"); break;; --preset) PRESET=${2:-}; shift;;
     --) shift; RA+=("$@"); break;; -*) echo "opcion desconocida: $1" >&2; exit 2;; *) RA+=("$1");; esac; shift; done
-  mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR" 2>/dev/null || true; load_cfg
+  load_cfg
+  case $ACTION in
+    --install) setup_all && { say ok listo; exit 0; }; exit 1;;
+    --update) ob_update && { cfg_set SETUP_DONE 1; write_cmd; exit 0; }; exit 1;;
+    --repair) ob_repair; exit $?;; --doctor) doctor; exit $?;;
+    --install-warp) install_warp && { say ok instalado; exit 0; }; exit 1;;
+    --fix-seccomp) ensure_shim && { write_wrapper; say ok 'shim instalado'; exit 0; }; exit 1;;
+    --uninstall) ob_uninstall; [ -n "$PREFIX" ] && rm -f "$PREFIX/bin/oci"; rm -rf "$STATE_DIR/auth_snapshot"; cfg_set SETUP_DONE 0; say ok desinstalado; exit 0;;
+    --status) status_menu; exit 0;; esac
   SEL=0; MRES=0; ROUTE_READY=0
   if [ -n "$PRESET" ]; then EGRESS=${PRESET^^}; case $EGRESS in WARP|TOR|PROXY|NONE) ;; *) exit 2;; esac
     [ -x "$REAL_BIN" ] || setup_all; egress_up || { say err "$EGRESS no levanto."; exit 1; }; ROUTE_READY=1
@@ -375,10 +448,14 @@ if [ -z "${OCI_NO_MAIN:-}" ]; then
     [ "$NEWIP" = 1 ] && { egress_new || exit 1; ROUTE_READY=1; }
     run_session "$PWD" "${RA[@]}"; exit $?; fi
   if [ "$OPT_AUTO" = 1 ]; then [ -x "$REAL_BIN" ] || setup_all || exit 1
-    ROUTE_READY=0; for m in WARP TOR PROXY NONE; do method_installed "$m" || continue; EGRESS=$m; egress_new && { ROUTE_READY=1; break; }; done
+    ROUTE_READY=0; egress_auto WARP TOR PROXY NONE && ROUTE_READY=1
     [ "$ROUTE_READY" = 1 ] || { say err 'sin ruta.'; exit 1; }
     folder=$(cat "$LAST_FOLDER" 2>/dev/null); [ -d "${folder:-}" ] || folder=$HOME
     run_session "$folder"; exit $?; fi
-  if [ "$NEWIP" = 1 ]; then egress_new && say ok "ruta: $(current_ip)" || exit 1; exit 0; fi
-  printf '%s[?25l' "$ESC"; home
+  if [ "$NEWIP" = 1 ]; then
+    if [ "$EGRESS" = AUTO ] || [ "$EGRESS" = ASK ]; then egress_auto WARP TOR PROXY || exit 1
+    else egress_up || exit 1; egress_new || exit 1; fi
+    say ok "ruta: $(current_ip)"; exit 0; fi
+  if [ ! -t 0 ] || [ ! -t 1 ]; then say err 'se necesita una terminal interactiva; usa --auto, --run o --new-ip.'; exit 2; fi
+  home
 fi
