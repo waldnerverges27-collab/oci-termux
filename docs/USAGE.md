@@ -1,7 +1,7 @@
 # Uso
 
 `oci` abre el menú: instalar o actualizar, reparar, abrir opencode, **modos de trabajo**,
-estado, diagnóstico, ajustes, informe, desinstalar.
+**mantenimiento**, estado, diagnóstico, ajustes, informe, desinstalar.
 
 Las operaciones largas (`--install`, `--update`, `--repair`, `--install-warp` y las mismas
 desde el menú) muestran spinner, barra de descarga con velocidad y tiempo restante, y mensajes
@@ -81,3 +81,39 @@ Desde un proyecto también puedes poner agentes propios en `.opencode/agents/<id
 
 Los modos son roles legítimos: `hacker`, `pentest` y `jailbreak` trabajan sobre lo tuyo o
 sobre laboratorios autorizados y piden confirmación antes de pasos irreversibles.
+
+## Mantenimiento
+
+Copia de seguridad, restauración, limpieza y registro:
+
+```bash
+oci --backup            # crea una copia .tgz (config, patrones, agentes y sesión)
+oci --restore           # restaura la última copia (pide confirmación)
+oci --restore ARCHIVO   # restaura una copia concreta
+oci --clean             # borra temporales, banderas viejas, informes y copias sobrantes
+oci --clean --dry-run   # muestra qué borraría sin tocar nada
+oci --log [N]           # últimas N líneas del registro (40 por defecto)
+```
+
+Las copias van a `~/.local/share/oci/backups/oci-backup-AAAA00DD-HHMMSS.tgz` (permisos `600`)
+y se conservan las últimas `BACKUP_KEEP` (5 por defecto, ajustable en `Ajustes` o en
+`config.env`). Incluyen `config.env`, `patterns.conf`, los agentes de `oci` instalados y la
+última copia de `auth.json`; `--restore` valida el archivo (rechaza rutas `..` o archivos que
+no sean copias de oci) y no pisa `auth.json` si ha cambiado desde la copia.
+
+`--clean` solo borra cosas de oci: `*.tmp`, `warp.zip`/`warp.x`, `resume.out/err`, banderas,
+temporales de `TMPDIR`, informes antiguos (conserva 5) y copias fuera de la rotación; nunca
+toca `config.env`, tus agentes propios ni el `auth.json` activo.
+
+`--install` hace una copia antes de actualizar y `--uninstall` también. El menú
+**Mantenimiento** ofrece lo mismo de forma interactiva.
+
+### Instalar desde el repositorio clonado
+
+Si editas o clonas el repositorio en el teléfono:
+
+```bash
+bash bin/oci.sh --install-dev   # copia motor, modos y mantenimiento al estado de oci
+```
+
+Guarda el motor anterior como `oci.sh.bak` y aplica el cambio sin tocar opencode ni la config.

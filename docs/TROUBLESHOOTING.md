@@ -38,3 +38,10 @@ esa variable con otro valor, `oci` no la toca: elige el agente con Shift+Tab den
 
 **Un modo no cambia de comportamiento** — cierra y abre la sesión o `opencode reload`; opencode
 recarga agentes en caliente, pero una sesión ya abierta mantiene el agente con el que empezó.
+
+**Perdí la config o los tokens** — `oci --restore` (pide confirmación) recupera la última
+copia de `config.env`, `patterns.conf`, los modos de oci y la sesión `auth.json`. Las copias
+se crean solas antes de cada `--install`/`--uninstall`; `oci --backup` las crea a mano.
+
+**Poco espacio** — `oci --clean` libera temporales, informes viejos y copias sobrantes sin
+tocar tu configuración ni tus agentes propios. Ver qué haría: `oci --clean --dry-run`.

@@ -75,9 +75,9 @@ if [ -z "$self_dir" ]; then
   if [ -z "$self_dir" ] || [ ! -f "$self_dir/bin/oci.sh" ]; then
     rm -rf "$OCI_TMP"; printf '  fallo: la descarga no contiene el instalador\n' >&2; exit 1
   fi
-  if [ ! -f "$self_dir/bin/ui.sh" ] || [ ! -f "$self_dir/bin/modes.sh" ]; then
+  if [ ! -f "$self_dir/bin/ui.sh" ] || [ ! -f "$self_dir/bin/modes.sh" ] || [ ! -f "$self_dir/bin/maint.sh" ]; then
     rm -rf "$OCI_TMP"
-    printf '  fallo: "%s" (%s) es anterior a esta version del instalador (falta bin/ui.sh o bin/modes.sh).\n  usa OCI_REF con una rama o etiqueta reciente.\n' "$OCI_REPO" "$OCI_REF" >&2
+    printf '  fallo: "%s" (%s) es anterior a esta version del instalador (falta bin/ui.sh, bin/modes.sh o bin/maint.sh).\n  usa OCI_REF con una rama o etiqueta reciente.\n' "$OCI_REPO" "$OCI_REF" >&2
     exit 1
   fi
   printf '  Fuente lista.\n'
@@ -88,6 +88,7 @@ cd "$self_dir" || exit 1
 [ -f ./bin/oci.sh ] || { printf 'falta bin/oci.sh junto a install.sh\n' >&2; exit 1; }
 [ -f ./bin/ui.sh ] || { printf 'falta bin/ui.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
 [ -f ./bin/modes.sh ] || { printf 'falta bin/modes.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
+[ -f ./bin/maint.sh ] || { printf 'falta bin/maint.sh junto a install.sh; el arbol del repositorio esta incompleto\n' >&2; exit 1; }
 
 . ./bin/ui.sh
 
@@ -251,6 +252,9 @@ ui_ok "interfaz: $HOME/.opencode/ui.sh"
 putf 644 bin/modes.sh "$STATE_DIR/modes.sh" || die_step "no se pudo copiar modes.sh"
 putf 644 bin/modes.sh "$HOME/.opencode/modes.sh" || true
 ui_ok "modos de trabajo: $STATE_DIR/modes.sh"
+putf 644 bin/maint.sh "$STATE_DIR/maint.sh" || die_step "no se pudo copiar maint.sh"
+putf 644 bin/maint.sh "$HOME/.opencode/maint.sh" || true
+ui_ok "mantenimiento: $STATE_DIR/maint.sh"
 printf '#!/usr/bin/env bash\nexec bash "%s" "$@"\n' "$STATE_DIR/oci.sh" > "$BIN_DIR/oci" || die_step "no se pudo escribir el lanzador"
 chmod 755 "$BIN_DIR/oci"
 ui_ok "comando: $BIN_DIR/oci"
