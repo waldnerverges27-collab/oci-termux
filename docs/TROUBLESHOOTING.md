@@ -96,3 +96,9 @@ llevan la versión en el nombre (`usque_5.0.0_android_arm64.zip`), no `usque_and
 Ahora `oci --install-usque` (y `--install-warp`) leen el nombre exacto de la API de GitHub y
 prueban después la versión fijada (`USQUE_PIN`/`WARP_PIN`) y la URL corta. Si todo falla, el
 aviso dice el motivo y la URL probada; también puedes pasar `USQUE_URL=...` con un espejo.
+
+**`oci.sh: line N: pfx: unbound variable`** (corregido en 2.6.2) — en bash 5.3 (el de Termux)
+`local a="x" b="$a"` evalúa `$a` antes de asignarlo y `set -u` aborta. Se separaron las
+asignaciones en `install_warp`/`install_usque`; esa era la causa de que `[4/6]` fallara tras
+"Instalando usque (WARP MASQUE)...". Si lo ves con una versión vieja: actualiza con el
+instalador o `oci --install-dev`.
