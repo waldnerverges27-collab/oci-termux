@@ -1,7 +1,7 @@
 # Uso
 
-`oci` abre el menú: instalar o actualizar, reparar, abrir opencode, estado, diagnóstico,
-ajustes, informe, desinstalar.
+`oci` abre el menú: instalar o actualizar, reparar, abrir opencode, **modos de trabajo**,
+estado, diagnóstico, ajustes, informe, desinstalar.
 
 Las operaciones largas (`--install`, `--update`, `--repair`, `--install-warp` y las mismas
 desde el menú) muestran spinner, barra de descarga con velocidad y tiempo restante, y mensajes
@@ -37,3 +37,47 @@ Patrones en `~/.config/opencode-infinite/patterns.conf`: `rotate=`, `ask=`, `noo
 Si un patrón no compila, se usa el de defecto y se anota en el log.
 
 Fuera de una terminal interactiva, el menú no se abre: usa `--auto`, `--run`, `--new-ip` o `--preset`.
+
+## Modos de trabajo
+
+opencode trae dos agentes primarios: `build` y `plan`. `oci` añade nueve agentes propios
+que aparecen en la TUI, seleccionables con **Shift+Tab** (o `Ctrl+X` y luego `a`):
+
+| modo | para qué | permisos |
+| --- | --- | --- |
+| `hacker` | auditoría ofensiva de tu código y tu dispositivo: hallazgos, PoC y arreglo | shell allow, edit ask |
+| `pentest` | pentesting y retos CTF en laboratorios autorizados, con writeup | shell allow, edit ask |
+| `jailbreak` | jailbreak y modding de Android: bootloader, Magisk, ADB, ROMs, recuperación | shell allow, edit ask |
+| `reversing` | ingeniería inversa de ELF, firmware y protocolos | shell allow, edit ask |
+| `debug` | depuración metódica: reproducir, causa raíz, arreglo mínimo y prueba | shell allow, edit allow |
+| `devops` | sysadmin y scripts de shell para Termux y Linux ligero | shell allow, edit allow |
+| `review` | revisión de código en solo lectura, hallazgos por gravedad | shell ask, edit deny |
+| `docs` | README, guías y ejemplos verificables | shell ask, edit allow |
+| `teacher` | explicaciones paso a paso con preguntas de comprobación | shell ask, edit deny |
+
+Cada modo es un archivo Markdown en `~/.config/opencode/agents/<modo>.md` (respetando
+`XDG_CONFIG_HOME` u `OPENCODE_CONFIG_DIR`) con frontmatter de agente v2 (`description`,
+`mode: primary`, `color`, `permissions`) y el rol como cuerpo. `opencode` los carga en
+caliente: no hace falta reiniciar nada; al añadir o quitar un archivo la TUI se entera sola.
+
+```bash
+oci --modes               # menú interactivo: instalar/quitar/modo por defecto
+oci --modes list          # qué modos hay y cuáles están instalados
+oci --modes install all   # instala los 9 agentes
+oci --modes install hacker pentest
+oci --modes remove hacker
+oci --modes remove all    # borra solo los agentes generados por oci
+oci --modes use hacker    # modo por defecto: opencode abre en hacker
+oci --modes use none      # vuelve al agente build
+```
+
+`oci --install` instala los modos automáticamente; `oci` → **Modos de trabajo** los gestiona
+desde el menú (la línea del menú muestra `instalados/9 [modo por defecto]`). El **modo por
+defecto** se guarda en `OC_MODE` y se aplica con
+`opencode service set env OPENCODE_CONFIG_CONTENT '{"default_agent":"<modo>"}'`; si esa
+variable ya tiene otro valor, `oci` no la toca y el modo queda disponible solo para la TUI.
+Un archivo que oci no generó (sin la marca `# oci-mode:`) nunca se sobrescribe ni se borra.
+Desde un proyecto también puedes poner agentes propios en `.opencode/agents/<id>.md`.
+
+Los modos son roles legítimos: `hacker`, `pentest` y `jailbreak` trabajan sobre lo tuyo o
+sobre laboratorios autorizados y piden confirmación antes de pasos irreversibles.
