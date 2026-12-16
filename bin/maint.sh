@@ -92,7 +92,7 @@ _clean_is_cwd_or_parent(){ local rp rc
 # Cierto si la ruta es el arbol de un instalador que sigue vivo (.oci.pid de install.sh).
 _clean_installer_alive(){ local p=""
   [ -f "$1/.oci.pid" ] || return 1
-  read -r p < "$1/.oci.pid" 2>/dev/null || return 1
+  read -r p 2>/dev/null < "$1/.oci.pid" || return 1
   [[ $p =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ] || return 1
   kill -0 "$p" 2>/dev/null; }
 # Emite el candidato solo si es seguro borrarlo.

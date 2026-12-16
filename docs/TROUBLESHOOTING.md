@@ -21,6 +21,12 @@ este error con una versión vieja: reinstala con el instalador actual y luego `o
 
 **WARP no levanta** — `oci --install-warp`. Un 429 de Cloudflare pide esperar 15 min.
 
+**«rotacion fallida: …»** — desde 2.4.2 la línea dice el motivo real (último `ERROR` de
+`warp.log` o el paso que faltó: puente privoxy, `warp=on` en el trace, gateway). Si el motivo
+es un `429` de Cloudflare al registrar la identidad nueva, la ronda se corta al primer intento
+en vez de reintentar en vano: espera ~15 min (o `oci --new-ip` más tarde). Si no hay motivo,
+mira `~/.config/opencode-infinite/warp.log` y `oci --doctor`.
+
 **Misma IP** — sube `ROTATE_COOLDOWN`.
 
 **Se cierra tras N rotaciones** — puerta anti-bucle; `oci --new-ip` o sube el tope.

@@ -53,6 +53,21 @@ OCI_NO_MAIN=1 OCI_STATE="$TMPD" bash -c '
   load_cfg; PAT_ASK_DEF="(bad"; PAT_TLS_DEF="(bad"; ROTATE_STOP_COUNT=2; WATCH_STOP_MIN=60; rot_gate; rot_gate; ! rot_gate && echo GATE_OK
 ' > "$TMPD/o" 2>/dev/null
 for tag in CFG_OK AUTO_OK IP4_OK ROT_OK ASK_OK NOOP_OK WARP_OK IP6_OK IP6Z_OK IP6EQ_OK ASKPAT_OK TLSPAT_OK GATE_OK EGAUTO_OK NONE_OK; do t "motor: $tag" "grep -qx $tag '$TMPD/o'"; done
+# regresion 2.4.2: rotacion silenciosa y con motivo (warp.pid muerto, 429)
+WRB="$TMPD/wbin"; mkdir -p "$WRB"
+printf '#!/usr/bin/env bash\necho "time=x level=ERROR msg=\\"API request failed with status: 429 Too Many Requests\\""\nexit 1\n' > "$WRB/warp-plus"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WRB/privoxy"; chmod 755 "$WRB/warp-plus" "$WRB/privoxy"
+WRX="$TMPD/wrx"; mkdir -p "$WRX/xdg" "$WRX/pfx/bin" "$TMPD/tmp"
+wrot(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=WARP; ROTATE_TRIES_MAX=2; ROTATE_COOLDOWN=0; '"$1"; }
+printf '999999\n' > "$WRX/warp.pid"
+t 'warp_stop sin ruido con pid muerto' '[ -z "$(wrot "warp_stop" 2>&1)" ] && [ ! -e "$WRX/warp.pid" ]'
+t 'tor_stop sin ruido con pid muerto' 'printf "999999\n" > "$WRX/tor.pid"; printf "999999\n" > "$WRX/privoxy.pid"; [ -z "$(wrot "tor_stop" 2>&1)" ] && [ ! -e "$WRX/tor.pid" ]'
+t 'pid_cmdline lee el cmdline' 'wrot "pid_cmdline \$\$" | grep -q bash'
+t 'pid_cmdline rechaza ausente' '! wrot "pid_cmdline 999999" >/dev/null'
+t 'rotacion fallida explica el motivo' 'wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" 2>&1 | grep -q "rotacion fallida: API request failed with status: 429"'
+t 'rotacion 429 corta al primer intento' '[ "$(wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new" 2>&1 | grep -c "rotando...")" = 1 ]'
+t 'warp_fallida limpia warp.pid' 'wrot "rm -f \"\$STATE_DIR/warp.pid\"; hunt_new >/dev/null 2>&1; [ ! -e \"\$STATE_DIR/warp.pid\" ]"'
+t 'warp_why extrae la ultima linea' 'printf "level=INFO msg=hola\nlevel=ERROR msg=\"fallo X\"\n" > "$WRX/warp.log"; [ "$(wrot "warp_why")" = "fallo X" ]'
 printf '\n[modos]\n'
 MODT="$TMPD/modes"; mkdir -p "$MODT"
 modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }
