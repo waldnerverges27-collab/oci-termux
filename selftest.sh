@@ -42,9 +42,17 @@ OCI_NO_MAIN=1 OCI_STATE="$TMPD" bash -c '
   [ "$(line_class "level=ERROR msg=rate limit")" = ask ] && echo ASK_OK
   [ "$(line_class "level=ERROR msg=compaction")" = noop ] && echo NOOP_OK
   declare -F warp_rotate >/dev/null && echo WARP_OK
+  [ "$(ip_key 2001:db8:1:2:9:9:9:9)" != "$(ip_key 2001:db8:1:2:3:4:5:6)" ] && echo IP6_OK
+  [ "$(ip_key ::1)" != "$(ip_key ::2)" ] && echo IP6Z_OK
+  same_ip 0:0:0:0:0:0:0:1 ::1 && echo IP6EQ_OK
+  printf "statusCode=429" | grep -Eiq "$PAT_ASK_DEF" && echo ASKPAT_OK
+  printf "net_error -100" | grep -Eiq "$PAT_TLS_DEF" && echo TLSPAT_OK
   ROTATE_STOP_COUNT=2; WATCH_STOP_MIN=60; rot_gate; rot_gate; ! rot_gate && echo GATE_OK
+  [ "$EGRESS" = AUTO ] && echo EGAUTO_OK
+  method_installed NONE && echo NONE_OK
+  load_cfg; PAT_ASK_DEF="(bad"; PAT_TLS_DEF="(bad"; ROTATE_STOP_COUNT=2; WATCH_STOP_MIN=60; rot_gate; rot_gate; ! rot_gate && echo GATE_OK
 ' > "$TMPD/o" 2>/dev/null
-for tag in CFG_OK AUTO_OK IP4_OK ROT_OK ASK_OK NOOP_OK WARP_OK GATE_OK; do t "motor: $tag" "grep -qx $tag '$TMPD/o'"; done
+for tag in CFG_OK AUTO_OK IP4_OK ROT_OK ASK_OK NOOP_OK WARP_OK IP6_OK IP6Z_OK IP6EQ_OK ASKPAT_OK TLSPAT_OK GATE_OK EGAUTO_OK NONE_OK; do t "motor: $tag" "grep -qx $tag '$TMPD/o'"; done
 printf '\n[interfaz]\n'
 t '-V responde' "OCI_STATE='$TMPD' bash ./bin/oci.sh -V | grep -q '^2\.'"
 t 'help lista --update' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--update'"

@@ -19,7 +19,8 @@ desechable y reanuda la misma conversación, sin `continue` visible.
 
 ## Egress
 
-`AUTO` prueba WARP, luego TOR, luego PROXY. WARP usa `warp-plus`: WireGuard en espacio de
+`AUTO` (por defecto) prueba `WARP`, luego `TOR`, luego `PROXY`, y cae a `NONE` si nada
+funciona; `ASK` pregunta la ruta al abrir sesión. WARP usa `warp-plus`: WireGuard en espacio de
 usuario, sin TUN ni root. Rotar es borrar la identidad y rearrancar.
 
 ## Comandos
@@ -30,6 +31,8 @@ oci --install    instala opencode y WARP
 oci --update     actualiza con rollback
 oci --repair     repara parche, shim y lanzador
 oci --auto       instala si falta y abre sesión
+oci --new-ip     rota la IP y sale
+oci --run [args] ejecuta opencode aquí
 ```
 
 ## Instalación

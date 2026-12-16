@@ -1,6 +1,7 @@
 # Instalación
 
-Requiere Termux de F-Droid o GitHub, arm64 preferente, ~400 MB libres y red.
+Requiere Termux de F-Droid o GitHub, arm64 preferente, ~300 MB libres y red (el instalador
+avisa con menos de 220 MB; entre 220 y 320 MB descarga en streaming sin verificar sha512).
 
 ```bash
 bash install.sh

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ocb - constructor de opencode nativo para Termux. Parte de oci. MIT.
 # Parche ELF de PT_INTERP. NO usar patchelf: es ET_EXEC, patchelf -> SIGSEGV.
+PREFIX="${PREFIX:-}"
 GLIBC_PREFIX="$PREFIX/glibc"
 GLIBC_LIB="$GLIBC_PREFIX/lib"
 OC_HOME="$HOME/.opencode"
@@ -148,7 +149,7 @@ write_wrapper(){ mkdir -p "$PREFIX/bin" "$OC_HOME/bin"
 # opencode nativo para Termux. Generado por oci.
 REAL="$REAL_BIN"
 INST="$INST"
-if [ "\${1:-}" = upgrade ]; then shift; exec bash "\$INST" --force "\$@"; fi
+if [ "\${1:-}" = upgrade ]; then shift; exec bash "\$INST" --update "\$@"; fi
 [ -x "\$REAL" ] || { echo "opencode no instalado. Ejecuta: oci --repair" >&2; exit 1; }
 export TMPDIR="\${TMPDIR:-$TMP}"
 unset LD_PRELOAD
@@ -167,10 +168,11 @@ EOF
   chmod 755 "$WRAP"
   printf '#!/bin/sh\nexec "%s" "$@"\n' "$WRAP" > "$WRAP2"; chmod 755 "$WRAP2"
   cp -f "$WRAP" "$OC_HOME/bin/opencode"; chmod 755 "$OC_HOME/bin/opencode"; }
-sanity(){ local out rc
-  out=$(env -u LD_PRELOAD LD_LIBRARY_PATH="$GLIBC_LIB" TMPDIR="$TMP" timeout 90 "$REAL_BIN" --version 2>&1); rc=$?
+sanity(){ local out rc pre=()
+  [ -f "$SHIM" ] && pre=(LD_PRELOAD="$SHIM")
+  out=$(env -u LD_PRELOAD "${pre[@]}" LD_LIBRARY_PATH="$GLIBC_LIB" TMPDIR="$TMP" timeout 90 "$REAL_BIN" --version 2>&1); rc=$?
   printf '%s' "$out" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' && return 0
-  [ "$rc" = 159 ] && return 159
+  [ "$rc" = 159 ] && [ "${#pre[@]}" -eq 0 ] && return 159
   [ "$rc" = 0 ] && return 0
   return $rc; }
 ob_install(){ local ver=${1:-} cur
@@ -183,15 +185,15 @@ ob_install(){ local ver=${1:-} cur
   download_binary "$ver" || return 1
   elf_set_interp "$REAL_BIN.tmp" "$GLIBC_LIB/$LOADER" || { rm -f "$REAL_BIN.tmp"; return 1; }
   [ "$(elf_interp "$REAL_BIN.tmp")" = "$GLIBC_LIB/$LOADER" ] || { ob_die 'el parche no se aplico'; return 1; }
-  [ -x "$REAL_BIN" ] && cp -f "$REAL_BIN" "$REAL_BIN.prev"
+  local had_prev=0; [ -x "$REAL_BIN" ] && { cp -f "$REAL_BIN" "$REAL_BIN.prev"; had_prev=1; }
   mv -f "$REAL_BIN.tmp" "$REAL_BIN"; chmod 755 "$REAL_BIN"
-  printf '%s\n' "$ver" > "$VER_FILE"
-  cp -f "$0" "$INST" 2>/dev/null; chmod 755 "$INST" 2>/dev/null
+  [ -f "${BASH_SOURCE[0]:-$0}" ] && cp -f "${BASH_SOURCE[0]:-$0}" "$INST" 2>/dev/null && chmod 755 "$INST" 2>/dev/null
   write_wrapper; sanity; local r=$?
   if [ "$r" = 159 ]; then ob_say 'SIGSYS: instalando shim...'; ensure_shim && write_wrapper && sanity; r=$?; fi
   if [ "$r" != 0 ]; then ob_die "no arranca (codigo $r)."
-    if [ -f "$REAL_BIN.prev" ]; then mv -f "$REAL_BIN.prev" "$REAL_BIN"; ob_say 'restaurada la anterior.'; fi
+    if [ "$had_prev" = 1 ]; then mv -f "$REAL_BIN.prev" "$REAL_BIN"; ob_say 'restaurada la anterior.'; else rm -f "$REAL_BIN"; fi
     return 1; fi
+  printf '%s\n' "$ver" > "$VER_FILE"
   rm -f "$REAL_BIN.prev"; ob_say "opencode $ver listo: $WRAP"; }
 ob_update(){ local cur latest
   cur=$(installed_version); latest=$(resolve_version)
@@ -213,7 +215,7 @@ ob_repair(){ local loader ok=0 ver
   sanity; local r=$?
   if [ "$r" != 0 ]; then ob_say "sigue sin arrancar ($r): reinstalando"; FORCE=1 ob_install "$ver" || return 1; fi
   ob_say "reparado ($ok correcciones)"; }
-ob_uninstall(){ rm -f "$WRAP" "$WRAP2" "$OC_HOME/bin/opencode" "$SHIM" "$VER_FILE" "$REAL_BIN" "$REAL_BIN.prev"; ob_say 'opencode eliminado.'; }
+ob_uninstall(){ rm -f "$WRAP" "$WRAP2" "$OC_HOME/bin/opencode" "$SHIM" "$VER_FILE" "$REAL_BIN" "$REAL_BIN.prev" "$INST"; rm -rf "$OC_HOME/libexec"; ob_say 'opencode eliminado.'; }
 ob_doctor(){ local r=0 p
   ob_say "oci $VERSION (ocb)"
   [ -n "$ARCH_TAG" ] && ob_say '  ok      arquitectura' || { ob_say '  FALLA   arquitectura'; r=1; }

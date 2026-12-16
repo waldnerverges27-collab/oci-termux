@@ -9,7 +9,7 @@ case "${PREFIX:-}" in *com.termux*) ok Termux ;; *) bad 'no es Termux'; exit 1 ;
 case "$(uname -m)" in aarch64|arm64|x86_64) ok "$(uname -m)" ;; *) bad arch; exit 1 ;; esac
 say 'Paso 1/4: paquetes'
 pkg update -y >/dev/null 2>&1 || true
-for p in curl jq tor tar coreutils openssl-tool unzip; do
+for p in curl tor tar coreutils gzip openssl-tool unzip; do
   command -v "$p" >/dev/null 2>&1 && ok "$p" || { pkg install -y "$p" >/dev/null 2>&1 && ok "$p" || bad "$p"; }; done
 command -v privoxy >/dev/null || { pkg install -y tur-repo >/dev/null 2>&1; pkg install -y privoxy >/dev/null 2>&1 && ok privoxy || bad privoxy; }
 [ -d "$HOME/storage" ] || { termux-setup-storage 2>/dev/null || true; sleep 2; }

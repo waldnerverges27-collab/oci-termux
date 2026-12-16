@@ -14,17 +14,21 @@ ajustes, informe, desinstalar.
 
 ## Rutas
 
-`WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siempre gastadas), `PROXY`
-(caduca), `NONE` (no rota). Tras 6 proxies quemados pasa solo a WARP.
+`AUTO` (por defecto) prueba `WARP`, `TOR`, `PROXY` y cae a `NONE`; `ASK` pregunta en cada
+sesión. `WARP` (IP limpia por registro), `TOR` (salidas compartidas, casi siempre gastadas),
+`PROXY` (caduca), `NONE` (no rota). Tras 6 proxies quemados pasa solo a WARP.
 
 ## Protecciones
 
-`ROTATE_STOP_COUNT` rotaciones en `WATCH_STOP_MIN` minutos paran al vigilante. IP repetida:
-reintenta y se rinde. TLS roto: descarta. `auth.json`: copia y restaura. Caída: 2 reintentos.
-Actualización fallida: rollback.
+`ROTATE_STOP_COUNT` rotaciones en `WATCH_STOP_MIN` minutos paran el ciclo. IP repetida:
+reintenta y se rinde. TLS roto: descarta. `auth.json`: copia y restaura. Caída: 2 reintentos
+(después se rinde). Actualización fallida: rollback del binario y de la versión.
 
 ## Ajustes útiles
 
 `PROBE` (gasta cupo), `TARGET_COUNTRY`, `AUTO_ROTATE`, `ROTATE_STOP_COUNT`, `WATCH`.
 
 Patrones en `~/.config/opencode-infinite/patterns.conf`: `rotate=`, `ask=`, `noop=`, `tls=`.
+Si un patrón no compila, se usa el de defecto y se anota en el log.
+
+Fuera de una terminal interactiva, el menú no se abre: usa `--auto`, `--run`, `--new-ip` o `--preset`.
