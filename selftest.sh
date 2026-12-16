@@ -6,9 +6,9 @@ ok(){ PASS=$((PASS+1)); printf '  \033[32mPASA\033[0m %s\n' "$*"; }
 no(){ FAIL=$((FAIL+1)); printf '  \033[31mFALLA\033[0m %s\n' "$*"; }
 t(){ if eval "$2"; then ok "$1"; else no "$1"; fi; }
 printf '\nAutopruebas oci\n\n[sintaxis]\n'
-for f in bin/oci.sh bin/ocb.sh bin/ui.sh bin/modes.sh install.sh uninstall.sh selftest.sh; do t "bash -n $f" "bash -n '$f' 2>/dev/null"; done
+for f in bin/oci.sh bin/ocb.sh bin/ui.sh bin/modes.sh bin/maint.sh install.sh uninstall.sh selftest.sh; do t "bash -n $f" "bash -n '$f' 2>/dev/null"; done
 printf '\n[estructura]\n'
-for f in VERSION LICENSE NOTICE README.md docs/USAGE.md docs/INSTALL.md bin/ui.sh bin/modes.sh; do t "existe $f" "[ -f '$f' ]"; done
+for f in VERSION LICENSE NOTICE README.md docs/USAGE.md docs/INSTALL.md bin/ui.sh bin/modes.sh bin/maint.sh; do t "existe $f" "[ -f '$f' ]"; done
 t 'sin proot' "! grep -q 'proot-distro login' bin/oci.sh bin/ocb.sh"
 t 'sin patchelf' "! grep -q 'patchelf --set-interpreter' bin/ocb.sh"
 printf '\n[parche ELF]\n'
@@ -107,7 +107,76 @@ t 'default agent: no pisa env ajeno' '[ "$r2" = "|5|" ] && [ "$r3" = "{\"otra\":
 rm -f "$TMPD/svcenv"
 t 'modes_export define default_agent' 'modes_svc "modes_set_active hacker; modes_export; [ \"\$OPENCODE_CONFIG_CONTENT\" = \"{\\\"default_agent\\\":\\\"hacker\\\"}\" ]"'
 t 'modes_fix_active limpia modo borrado' 'modes_svc "modes_set_active hacker; rm -f \"\$(md_file hacker)\"; modes_fix_active; [ -z \"\$OC_MODE\" ]"'
+printf '\n[mantenimiento]\n'
+maint_run(){ env OCI_NO_MAIN=1 OCI_STATE="$TMPD" XDG_CONFIG_HOME="$XQ" PREFIX="$PFX" OCUI_COLOR=off OCI_BACKUP_DIR="$TMPD/backups" TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; '"$1"; }
+MAG="$XQ/opencode/agents"
+mkdir -p "$TMPD/tmp" "$TMPD/backups"
+printf 'X=1\nOC_MODE=hacker\n' > "$TMPD/config.env"
+printf 'rotate=foo\n' > "$TMPD/patterns.conf"
+maint_run 'md_install_all >/dev/null 2>&1; true'
+BFILE=$(maint_run 'backup_create')
+t 'backup crea archivo' '[ -f "$BFILE" ] && [ "${BFILE##*.}" = tgz ]'
+t 'backup es de oci' 'tar -xzOf "$BFILE" ./manifest.txt 2>/dev/null | grep -q "^oci="'
+t 'backup guarda config' 'tar -tzf "$BFILE" | grep -qx "./config.env"'
+t 'backup guarda patrones' 'tar -tzf "$BFILE" | grep -qx "./patterns.conf"'
+t 'backup guarda agentes' 'tar -tzf "$BFILE" | grep -q "^./agents/hacker.md$"'
+t 'backup con permisos 600' '[ "$(stat -c%a "$BFILE")" = 600 ]'
+printf 'ORIG=1\n' > "$TMPD/tmp/sentinel"; rm -f "$TMPD/config.env" "$TMPD/patterns.conf" "$MAG/hacker.md"
+maint_run 'backup_restore latest' >/dev/null
+t 'restore recupera config' 'grep -qx "X=1" "$TMPD/config.env"'
+t 'restore recupera patrones' 'grep -qx "rotate=foo" "$TMPD/patterns.conf"'
+t 'restore recupera agentes' '[ -f "$MAG/hacker.md" ]'
+t 'restore detecta .tgz ajeno' 'mkdir -p "$TMPD/tmp/x" && printf basura > "$TMPD/tmp/x/manifest.txt" && tar -czf "$TMPD/tmp/otro.tgz" -C "$TMPD/tmp/x" . && ! maint_run "backup_restore $TMPD/tmp/otro.tgz" >/dev/null 2>&1'
+python3 - "$TMPD/evil.tgz" <<'PYEOF' 2>/dev/null || true
+import sys, tarfile, io
+with tarfile.open(sys.argv[1], 'w:gz') as tf:
+    ti = tarfile.TarInfo('../escape'); data = b'mal'; ti.size = len(data)
+    tf.addfile(ti, io.BytesIO(data))
+PYEOF
+t 'restore rechaza rutas ..' '! maint_run "backup_restore $TMPD/evil.tgz" >/dev/null 2>&1'
+maint_run 'BACKUP_KEEP=2; backup_create >/dev/null; backup_create >/dev/null; backup_create >/dev/null; true'
+t 'rotacion conserva BACKUP_KEEP' 'maint_run "ls -1 $TMPD/backups/oci-backup-*.tgz | wc -l" | grep -qx 2'
+printf 't' > "$TMPD/resume.out"; printf 't' > "$TMPD/limit.flag"; printf 't' > "$TMPD/ask.flag"
+touch "$TMPD/warp.zip"; mkdir -p "$TMPD/warp.x"
+printf 't' > "$TMPD/tmp/oc.tar.gz"; mkdir -p "$TMPD/tmp/oci-install.9"; printf 'r' > "$TMPD/tmp/oci-install.9/f"
+t 'clean_targets lista temporales' 'maint_run clean_targets | grep -q "$TMPD/resume.out"'
+t 'clean_targets no toca sentinel' '! maint_run clean_targets | grep -q sentinel'
+t 'clean_targets no toca config' '! maint_run clean_targets | grep -qx "$TMPD/config.env"'
+maint_run 'clean_cli' >/dev/null
+t 'clean borra temporales' '[ ! -e "$TMPD/resume.out" ] && [ ! -e "$TMPD/limit.flag" ] && [ ! -e "$TMPD/warp.zip" ] && [ ! -e "$TMPD/warp.x" ] && [ ! -e "$TMPD/tmp/oc.tar.gz" ] && [ ! -e "$TMPD/tmp/oci-install.9" ]'
+t 'clean conserva lo importante' '[ -f "$TMPD/config.env" ] && [ -f "$TMPD/tmp/sentinel" ] && [ -f "$MAG/hacker.md" ]'
+printf 'linea ip 1.2.3.4\nlinea 1.2.3.99\nlauncher /home/alice/x nivel=INFO\n' > "$TMPD/launcher.log"
+t 'log_show enmascara IP' 'maint_run "log_show 10" | grep -c "1\.2\.3\.x" | grep -qx 2'
+t 'log_show oculta usuario' 'maint_run "log_show 10" | grep -q "<usuario>/x"'
+rm -rf "$TMPD/backups"/*; mkdir -p "$TMPD/reports"
+for i in 1 2 3 4 5 6 7; do printf 'r\n' > "$TMPD/reports/support-2026010$i.txt"; sleep 0.01; done
+t 'clean rota informes (conserva 5)' 'maint_run clean_targets | grep -c reports | grep -qx 2'
+maint_run 'backup_create >/dev/null' >/dev/null
+t 'doctor lista copias' 'maint_run doctor 2>&1 | grep -q "copias:"'
+t 'doctor avisa limpieza pendiente' 'printf "t" > "$TMPD/limit.flag"; maint_run doctor 2>&1 | grep -q "limpieza pendiente"; maint_run clean_cli >/dev/null'
+t 'oci --backup' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' bash ./bin/oci.sh --backup | grep -q 'copia:'"
+t 'oci --log' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' bash ./bin/oci.sh --log 5 | grep -q '<usuario>'"
+t 'oci --clean --dry-run no borra' "printf 't' > '$TMPD/resume.out'; OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' bash ./bin/oci.sh --clean --dry-run >/dev/null && [ -f '$TMPD/resume.out' ]"
+t 'oci --clean borra' "OCI_STATE='$TMPD' XDG_CONFIG_HOME='$XQ' OCI_BACKUP_DIR='$TMPD/backups' bash ./bin/oci.sh --clean >/dev/null && [ ! -e '$TMPD/resume.out' ]"
+t 'oci --help lista --backup' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--backup'"
+t 'oci --help lista --restore' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--restore'"
+t 'oci --help lista --clean' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--clean'"
+t 'oci --help lista --log' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--log'"
+t 'oci --help lista --install-dev' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--install-dev'"
+DR="$TMPD/devrepo"; DS="$TMPD/devstate"; DH="$TMPD/devhome"
+mkdir -p "$DS" "$DR/bin" "$DH/.opencode" "$TMPD/devpfx/bin"
+printf 'viejo motor\n' > "$DS/oci.sh"
+printf 'viejo modos\n' > "$DS/modes.sh"; printf 'viejo maint\n' > "$DS/maint.sh"
+cp bin/oci.sh bin/modes.sh bin/maint.sh bin/ocb.sh bin/ui.sh "$DR/bin/"
+printf 'ob_install(){ return 0; }\nob_tools(){ return 0; }\nensure_glibc(){ return 0; }\n' >> "$DR/bin/ocb.sh"
+ln=$(grep -n 'if \[ -z "${OCI_NO_MAIN:-}" \]' "$DR/bin/oci.sh" | head -n1 | cut -d: -f1)
+{ head -n $(( ln - 1 )) "$DR/bin/oci.sh"; printf 'ensure_deps(){ return 0; }\ninstall_warp(){ return 1; }\nob_install(){ return 0; }\n'; tail -n +$ln "$DR/bin/oci.sh"; } > "$DR/bin/oci.new" && mv -f "$DR/bin/oci.new" "$DR/bin/oci.sh"
+env HOME="$DH" OCI_STATE="$DS" XDG_CONFIG_HOME="$XQ" PREFIX="$TMPD/devpfx" OCUI_COLOR=off OCI_ASCII=1 OCI_NO_ANIM=1 OCI_MODES_DIR="$TMPD/devmodes" bash "$DR/bin/oci.sh" --install-dev >/dev/null 2>&1
+t 'oci --install-dev copia motor' 'grep -q "2.4.0" "$DS/oci.sh" && [ "$(wc -l < "$DS/oci.sh")" -gt 100 ]'
+t 'oci --install-dev guarda .bak' '[ -f "$DS/oci.sh.bak" ] && grep -q "viejo motor" "$DS/oci.sh.bak"'
+t 'oci --install-dev copia modos' 'grep -q "oci-mode" "$DS/modes.sh" && grep -q "backup_create" "$DS/maint.sh"'
 printf '\n[interfaz]\n'
+
 t '-V responde' "OCI_STATE='$TMPD' bash ./bin/oci.sh -V | grep -q '^2\.'"
 t 'help lista --update' "OCI_STATE='$TMPD' bash ./bin/oci.sh --help | grep -q -- '--update'"
 t 'opcion desconocida rc=2' "OCI_STATE='$TMPD' bash ./bin/oci.sh --nope >/dev/null 2>&1; [ \$? = 2 ]"

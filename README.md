@@ -34,7 +34,17 @@ oci --auto       instala si falta y abre sesión
 oci --new-ip     rota la IP y sale
 oci --run [args] ejecuta opencode aquí
 oci --modes      modos de trabajo de opencode (hacker, pentest, jailbreak, ...)
+oci --backup     copia config, modos y sesion
+oci --restore    restaura la ultima copia
+oci --clean      limpia temporales e informes viejos
+oci --log [N]    ultimas lineas del registro
 ```
+
+## Mantenimiento
+
+Copia y restaura la configuración y la sesión antes de tocar nada, limpia temporales y
+revisa el registro con `oci --backup`, `oci --restore`, `oci --clean` y `oci --log`; o desde
+el menú → **Mantenimiento**. Detalle en `docs/USAGE.md`.
 
 ## Modos de trabajo
 
