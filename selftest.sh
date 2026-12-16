@@ -73,5 +73,27 @@ t 'installer --help' "bash ./install.sh --help | grep -q 'OCI_REF'"
 t 'installer sin ui no rompe' "grep -q 'bin/ui.sh' install.sh && grep -q 'curl -fsSL' install.sh"
 t 'ocb usa ui_download' "grep -q 'ui_download' bin/ocb.sh"
 t 'oci usa ui_download' "grep -q 'ui_download' bin/oci.sh"
+printf '\n[sanity]\n'
+# timeouts de bionic fallan si LD_LIBRARY_PATH apunta a un glibc con libc.so no-ELF (Termux real)
+SS="$TMPD/sb"; mkdir -p "$SS/usr/bin" "$SS/usr/glibc/lib" "$SS/home/.opencode/libexec" "$SS/usr/tmp"
+cp /bin/sh "$SS/ub" 2>/dev/null || true
+printf '/* ld script */\nGROUP ( libc.so.6 )\n' > "$SS/usr/glibc/lib/libc.so"
+cat > "$SS/usr/bin/timeout" <<'EOS'
+#!/usr/bin/env bash
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  for d in ${LD_LIBRARY_PATH//:/ }; do
+    if [ -e "$d/libc.so" ] && [ "$(head -c 4 "$d/libc.so" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+      echo 'CANNOT LINK EXECUTABLE "timeout": library "libc.so" has bad ELF magic' >&2; exit 1
+    fi
+  done
+fi
+shift; exec "$@"
+EOS
+chmod 755 "$SS/usr/bin/timeout"
+printf '#!/bin/sh\necho opencode v9.9.9\n' > "$SS/home/.opencode/libexec/opencode"; chmod 755 "$SS/home/.opencode/libexec/opencode"
+t 'sanity no pasa LD_LIBRARY_PATH a timeout' "env -i HOME='$SS/home' PREFIX='$SS/usr' PATH='$SS/usr/bin:/usr/bin:/bin' TMPDIR='$SS/usr/tmp' bash -c '. ./bin/ocb.sh; sanity' >/dev/null 2>&1"
+t 'sanity avisa SIGSYS (159)' "printf '#!/bin/sh\nexit 159\n' > '$SS/home/.opencode/libexec/opencode'; chmod 755 '$SS/home/.opencode/libexec/opencode'; env -i HOME='$SS/home' PREFIX='$SS/usr' PATH='$SS/usr/bin:/usr/bin:/bin' TMPDIR='$SS/usr/tmp' bash -c '. ./bin/ocb.sh; sanity; [ \$? = 159 ]'"
+t 'sanity: error visible' "printf '#!/bin/sh\necho fallo-de-prueba >&2; exit 1\n' > '$SS/home/.opencode/libexec/opencode'; chmod 755 '$SS/home/.opencode/libexec/opencode'; env -i HOME='$SS/home' PREFIX='$SS/usr' PATH='$SS/usr/bin:/usr/bin:/bin' TMPDIR='$SS/usr/tmp' bash -c '. ./bin/ocb.sh; sanity >/dev/null 2>&1; printf "%s" "\$OB_SANITY_OUT"' | grep -q fallo-de-prueba"
+t 'wrapper limpia LD_LIBRARY_PATH' "grep -q 'unset LD_LIBRARY_PATH' bin/ocb.sh"
 rm -rf "$TMPD"
 printf '\n%d pasan, %d fallan\n' "$PASS" "$FAIL"; [ "$FAIL" = 0 ]
