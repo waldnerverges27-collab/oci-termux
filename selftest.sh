@@ -72,7 +72,7 @@ t 'warp_why extrae la ultima linea' 'printf "level=INFO msg=hola\nlevel=ERROR ms
 # regresion 2.4.3: motivos de TOR y PROXY, corte rapido, pista de tunel WARP
 printf '#!/usr/bin/env bash\necho "Dec 16 10:00:00.000 [warn] Problem bootstrapping. Stopping."\nexit 1\n' > "$WRB/tor"; chmod 755 "$WRB/tor"
 trot(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=TOR; TOR_BOOTSTRAP_WAIT=2; ROTATE_TRIES_MAX=2; ROTATE_COOLDOWN=0; '"$1"; }
-xrot(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=PROXY; PROXY_LIST_URL="'"$2"'"; PROXY_TRY_MAX=1; PROXY_PROBE_TIMEOUT=1; '"$1"; }
+xrot(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c '. ./bin/oci.sh; load_cfg; EGRESS=PROXY; PROXY_LIST_URL="'"$2"'"; PROXY_TRY_MAX=1; PROXY_PROBE_TIMEOUT=1; PROXY_LIST_MIN_BYTES=0; '"$1"; }
 t 'tor_why extrae la ultima linea' 'printf "Dec 16 10:00:00.000 [notice] arrancando\nDec 16 10:00:05.000 [warn] red caida\n" > "$WRX/tor.log"; [ "$(trot "tor_why")" = "red caida" ]'
 trot "rm -f \"\$STATE_DIR/tor.pid\"; hunt_new" > "$WRX/otordie" 2>&1
 t 'tor que muere da motivo' 'grep -q "rotacion fallida: tor se cerro" "$WRX/otordie"'
@@ -121,6 +121,48 @@ arot 'egress_auto WARP TOR PROXY; echo "rc=$? EGRESS=$EGRESS PM=$PROBE_MODE"' > 
 t 'auto sin NONE dice sin ruta' 'grep -q "^rc=1 EGRESS=PROXY" "$WRX/auto2"'
 t 'auto resetea PROBE_MODE' 'grep -q " PM=0$" "$WRX/auto2"'
 t 'auto: presupuesto PROXY 30s en sondeo' 'grep -q "budget=30" bin/oci.sh'
+
+# regresion 2.5.0: portado del lanzador Linux (linux-0.4.9) a Termux
+# - lista de proxies minima y verificacion opcional de la API
+t 'proxy: lista corta se rechaza' 'xrot2(){ env PATH="$WRB:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; EGRESS=PROXY; PROXY_LIST_URL=\"$WRX/plist1\"; PROXY_LIST_MIN_BYTES=20; PROXY_TRY_MAX=1; egress_rotate || echo \"\$EGRESS_ERR\""; }; xrot2 | grep -q "demasiado corta"'
+t 'proxy: API check rechaza 000' 'cat > "$WRB3/curl2" <<"EOC"
+#!/usr/bin/env bash
+url=""; for a in "$@"; do [[ $a == http* ]] && url=$a; done
+if [[ $url == *cdn-cgi/trace* ]]; then printf "ip=1.2.3.4\n"; exit 0; fi
+if [[ $url == *api.opencode.ai* ]]; then shift; printf "000"; exit 0; fi
+exit 0
+EOC
+chmod 755 "$WRB3/curl2"
+WB4="$TMPD/wbin4"; mkdir -p "$WB4"; cp "$WRB3/curl2" "$WB4/curl"; printf "10.0.0.1:8080\n" > "$WRX/plist_ok"
+env PATH="$WB4:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; EGRESS=PROXY; PROXY_LIST_URL=\"$WRX/plist_ok\"; PROXY_LIST_MIN_BYTES=0; PROXY_TRY_MAX=1; PROXY_PROBE_TIMEOUT=1; PROXY_API_CHECK=1; egress_rotate || echo fallo" | grep -q fallo'
+t 'proxy: API check acepta 200' 'cat > "$WB4/curl" <<"EOC"
+#!/usr/bin/env bash
+url=""; for a in "$@"; do [[ $a == http* ]] && url=$a; done
+if [[ $url == *cdn-cgi/trace* ]]; then printf "ip=1.2.3.4\n"; exit 0; fi
+if [[ $url == *api.opencode.ai* ]]; then printf "200"; exit 0; fi
+exit 0
+EOC
+chmod 755 "$WB4/curl"
+env PATH="$WB4:$PATH" OCI_NO_MAIN=1 OCI_STATE="$WRX" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; EGRESS=PROXY; PROXY_LIST_URL=\"$WRX/plist_ok\"; PROXY_LIST_MIN_BYTES=0; PROXY_TRY_MAX=1; PROXY_PROBE_TIMEOUT=1; PROXY_API_CHECK=1; egress_rotate && echo \"PROXY_URL=\$PROXY_URL\"" | grep -q "PROXY_URL=http://10.0.0.1:8080"'
+# - WARP_EXTRA filtra solo opciones utiles de warp-plus
+t 'warp_extra_args filtra' 'OCI_NO_MAIN=1 . ./bin/oci.sh; WARP_EXTRA="--scan --rm -rf --cfon --country us --evil"; warp_extra_args; [ "${WEXTRA[*]}" = "--scan --cfon --country US" ]'
+t 'warp_extra_args vacio' 'OCI_NO_MAIN=1 . ./bin/oci.sh; WARP_EXTRA=""; warp_extra_args; [ ${#WEXTRA[@]} = 0 ]'
+# - auto_pick elige la ruta mas rapida medida y reinicia la cadena por ella
+t 'auto_pick: la mas rapida' 'OCI_NO_MAIN=1 . ./bin/oci.sh; mkdir -p "$STATE_DIR"; method_installed(){ [ "$1" = WARP ] || [ "$1" = TOR ] || [ "$1" = PROXY ]; }; printf 500 > "$STATE_DIR/method_WARP.ms"; printf 90 > "$STATE_DIR/method_TOR.ms"; printf 300 > "$STATE_DIR/method_PROXY.ms"; [ "$(auto_pick)" = TOR ]'
+t 'auto_pick: vacio sin medidas' 'OCI_NO_MAIN=1 . ./bin/oci.sh; mkdir -p "$STATE_DIR"; rm -f "$STATE_DIR"/method_*.ms; method_installed(){ return 0; }; [ -z "$(auto_pick)" ]'
+# - egress_up guarda la duracion medida de la ruta
+t 'egress_up mide la ruta' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/m2" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; EGRESS=NONE; egress_up; [ -z \"\$(method_ms NONE)\" ]"; env OCI_NO_MAIN=1 OCI_STATE="$TMPD/m2" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx" OCUI_COLOR=off TMPDIR="$TMPD/tmp" bash -c ". ./bin/oci.sh; load_cfg; mkdir -p \"\$STATE_DIR\"; warp_start(){ PROXY_URL=http://127.0.0.1:1; [ -n \"\$PROXY_URL\" ]; }; EGRESS=WARP; egress_up && [ -n \"\$(method_ms WARP)\" ]"'
+# - candado de sesion: otra ventana viva se detecta, pid muerto no
+t 'lock: detecta otra ventana viva' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk" XDG_CONFIG_HOME="$WRX/xdg" OCUI_COLOR=off bash -c ". ./bin/oci.sh; mkdir -p \"\$STATE_DIR\"; sleep 30 & SP=\$!; printf \"%s %s\n\" \"\$SP\" \"\$(pid_start \$SP)\" > \"\$LOCK\"; other_open; rc=\$?; kill \$SP; exit \$rc"'
+t 'lock: pid muerto no bloquea' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk" XDG_CONFIG_HOME="$WRX/xdg" OCUI_COLOR=off bash -c ". ./bin/oci.sh; printf \"999999 1\n\" > \"\$LOCK\"; ! other_open"'
+t 'lock: take/free propio' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk" XDG_CONFIG_HOME="$WRX/xdg" OCUI_COLOR=off bash -c ". ./bin/oci.sh; lock_take; [ -s \"\$LOCK\" ] && lock_free && [ ! -e \"\$LOCK\" ]"'
+# - crash_retry: tras 3 caidas en 10 min se rinde; NONE no reintenta
+t 'crash_retry: 3 caidas para' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk" XDG_CONFIG_HOME="$WRX/xdg" OCUI_COLOR=off bash -c ". ./bin/oci.sh; load_cfg; EGRESS=WARP; crash_retry 1 >/dev/null; crash_retry 1 >/dev/null; crash_retry 1 >/dev/null" ; [ $? = 1 ]'
+t 'crash_retry: NONE no reintenta' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk2" XDG_CONFIG_HOME="$WRX/xdg" OCUI_COLOR=off bash -c ". ./bin/oci.sh; load_cfg; EGRESS=NONE; crash_retry 1 >/dev/null" ; [ $? = 2 ]'
+# - accesos directos opencode-tor / opencode-warp / opencode-proxy
+t 'write_cmd instala accesos directos' 'env OCI_NO_MAIN=1 OCI_STATE="$TMPD/lk3" XDG_CONFIG_HOME="$WRX/xdg" PREFIX="$WRX/pfx2" OCUI_COLOR=off bash -c ". ./bin/oci.sh; mkdir -p \"\$STATE_DIR\"; touch \"\$STATE_DIR/oci.sh\"; write_cmd" && [ -x "$WRX/pfx2/bin/opencode-tor" ] && grep -q -- "--preset TOR" "$WRX/pfx2/bin/opencode-tor" && [ -x "$WRX/pfx2/bin/opencode-proxy" ]'
+t 'OC_OTHER_WINDOW en ajustes' 'grep -q "add_set OC_OTHER_WINDOW" bin/oci.sh'
+
 printf '\n[modos]\n'
 MODT="$TMPD/modes"; mkdir -p "$MODT"
 modes_run(){ OCI_MODES_DIR="$MODT" bash -c '. ./bin/modes.sh; '"$1"; }
